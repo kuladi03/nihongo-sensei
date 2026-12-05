@@ -34,7 +34,7 @@ import {
 } from '../utils/audioLive';
 
 export default function LiveSenseiView() {
-  const { user, setActiveView, showToast, scriptMode } = useApp();
+  const { user, setActiveView, showToast, scriptMode, activeUnit } = useApp();
 
   // Call Lobby vs Active Call State
   const [isInCall, setIsInCall] = useState(false);
@@ -448,6 +448,31 @@ export default function LiveSenseiView() {
       setConnectionState('connected');
       setIsConnecting(false);
       showToast('🌸 Connected to Live Sensei! Starting session...', 'success');
+
+      if (activeUnit) {
+        const cards = (activeUnit.study_cards || []).slice(0, 12);
+        const vocabulary = cards.map(card =>
+          `${card.japanese || card.kana_only || ''}${card.romaji ? ` (${card.romaji})` : ''}${card.english ? ` = ${card.english}` : ''}`
+        ).filter(Boolean);
+        const grammar = cards
+          .filter(card => ['GRAMMAR', 'PHRASE'].includes(String(card.item_type || '').toUpperCase()))
+          .map(card => `${card.japanese || card.kana_only || ''}: ${card.english || card.english_meaning || ''}`)
+          .filter(Boolean);
+        const traps = cards
+          .map(card => card.pronunciation_tip || card.trap_note || card.phonetic_trap)
+          .filter(Boolean);
+
+        ws.send(JSON.stringify({
+          type: 'chapter_context',
+          unit_number: activeUnit.unit_number,
+          unit_title: activeUnit.unit_title || activeUnit.title,
+          focus_summary: activeUnit.focus_summary || activeUnit.summary || '',
+          vocabulary,
+          grammar,
+          traps,
+          requested_dialogue_turns: 3,
+        }));
+      }
       startMicRecording();
 
       // Start elapsed timer (never resets on model failovers!)
@@ -575,7 +600,7 @@ export default function LiveSenseiView() {
       }
       cleanupAudio();
     };
-  }, [isInCall, playPCMChunk, startMicRecording, cleanupAudio, stopPlayingAudio, showToast]);
+  }, [isInCall, activeUnit, playPCMChunk, startMicRecording, cleanupAudio, stopPlayingAudio, showToast]);
 
   // Auto-scroll transcript container on new messages
   useEffect(() => {

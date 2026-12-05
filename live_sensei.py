@@ -657,6 +657,41 @@ async def handle_live_session(websocket):
                                         await live_session.send_realtime_input(
                                             audio=types.Blob(data=pcm_bytes, mime_type="audio/pcm;rate=16000")
                                         )
+                                elif msg_type == "chapter_context":
+                                    unit_number = msg.get("unit_number")
+                                    unit_title = msg.get("unit_title") or (
+                                        f"Unit {unit_number:02d}" if unit_number else "Current Chapter"
+                                    )
+                                    focus_summary = msg.get("focus_summary") or ""
+                                    vocabulary = msg.get("vocabulary") or []
+                                    grammar = msg.get("grammar") or []
+                                    traps = msg.get("traps") or []
+                                    context_block = "\n".join([
+                                        f"FOCUSED CHAPTER: {unit_title}",
+                                        f"CHAPTER SUMMARY: {focus_summary}",
+                                        "EXACT VOCABULARY:",
+                                        *[f"- {item}" for item in vocabulary],
+                                        "GRAMMAR/PATTERN FOCUS:",
+                                        *[f"- {item}" for item in grammar],
+                                        "MARATHI PHONETIC TRAPS:",
+                                        *[f"- {item}" for item in traps],
+                                        "Run exactly 3 focused roleplay turns. Use only this chapter's vocabulary and patterns, "
+                                        "call push_whiteboard_card for key phrases, and end each turn with an in-character prompt.",
+                                    ])
+                                    state.base_prompt = f"{state.base_prompt.strip()}\n\n{context_block}"
+                                    await live_session.send_client_content(
+                                        turns=[types.Content(
+                                            role="user",
+                                            parts=[types.Part.from_text(
+                                                text=(
+                                                    f"Start a 3-turn realistic mini-dialogue for {unit_title}. "
+                                                    "Use the focused chapter context provided above. "
+                                                    "Begin in character, introduce one exact target phrase, and ask the learner to respond."
+                                                )
+                                            )],
+                                        )],
+                                        turn_complete=True,
+                                    )
                                 elif msg_type == "text":
                                     # Fallback typed text message from user
                                     text = (msg.get("text") or "").strip()

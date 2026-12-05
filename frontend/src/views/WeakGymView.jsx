@@ -12,6 +12,7 @@ import {
   X,
   CheckCircle2,
   HelpCircle,
+  Headphones,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -21,6 +22,7 @@ export default function WeakGymView() {
   const [isRevealed, setIsRevealed] = useState(false);
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
   const [gradingFeedback, setGradingFeedback] = useState(null); // 'again' | 'hard' | 'good' | 'easy'
+  const [studyMode, setStudyMode] = useState('standard');
 
   useEffect(() => {
     fetchDueItems();
@@ -141,6 +143,27 @@ export default function WeakGymView() {
             transition={{ type: "spring", stiffness: 300, damping: 30 }}
           />
         </div>
+        <div className="flex gap-2 mb-4 overflow-x-auto" aria-label="Weak words study mode">
+          {[
+            ['standard', 'Standard Recall'],
+            ['cloze', 'Context Cloze'],
+            ['listening', 'Listening First'],
+          ].map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setStudyMode(value)}
+              className={`px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap ${
+                studyMode === value
+                  ? 'bg-[#D94E34] border-[#D94E34] text-white'
+                  : 'bg-white border-[#E5E0D8] text-stone-600'
+              }`}
+            >
+              {value === 'listening' && <Headphones size={13} className="inline mr-1" />}
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Main Flashcard with Motion & Hidden Readings on Front */}
@@ -192,21 +215,45 @@ export default function WeakGymView() {
             {/* Prompt Area */}
             {!isRevealed ? (
               /* FRONT: Pure Japanese Prompt (Readings & Romaji completely hidden for true active recall) */
-              <div className="my-6 space-y-3">
-                {kanjiPrompt ? (
-                  <div className="font-japanese font-black text-4xl sm:text-5xl text-stone-900 tracking-tight leading-snug">
-                    {cleanJapanese}
+              studyMode === 'cloze' ? (
+                <div className="my-6 w-full rounded-2xl bg-[#F0F4F8] border border-[#D0DEEC] p-5 space-y-3">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-[#2B4C7E]">Fill in the missing Japanese</div>
+                  <div className="font-japanese text-2xl font-bold text-stone-900">[ ___ ]</div>
+                  <div className="text-sm text-stone-700">
+                    {currentItem.english || currentItem.english_meaning || 'Recall the missing word'}
                   </div>
-                ) : (
-                  <div className="py-2 text-sm font-bold uppercase tracking-wider text-stone-500">
-                    Recall the word
-                  </div>
-                )}
-                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5F3EF] border border-[#E5E0D8] text-xs font-semibold text-stone-600 select-none">
-                  <HelpCircle size={13} className="text-stone-500" />
-                  <span>Reading & Meaning Hidden</span>
+                  {(currentItem.marathi || currentItem.marathi_meaning) && (
+                    <div className="text-sm font-marathi text-[#233E2B]">
+                      मराठी: {currentItem.marathi || currentItem.marathi_meaning}
+                    </div>
+                  )}
                 </div>
-              </div>
+              ) : studyMode === 'listening' ? (
+                <div className="my-6 w-full rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] p-6 space-y-3">
+                  <Headphones size={26} className="mx-auto text-[#D94E34]" />
+                  <div className="text-sm font-bold text-stone-800">Listen before looking</div>
+                  <AudioButton audioPath={currentItem.audio_path} size="lg" showSlowToggle={true} label="Play Audio" />
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#E5E0D8] text-xs font-semibold text-stone-600">
+                    Japanese script is hidden
+                  </div>
+                </div>
+              ) : (
+                <div className="my-6 space-y-3">
+                  {kanjiPrompt ? (
+                    <div className="font-japanese font-black text-4xl sm:text-5xl text-stone-900 tracking-tight leading-snug">
+                      {cleanJapanese}
+                    </div>
+                  ) : (
+                    <div className="py-2 text-sm font-bold uppercase tracking-wider text-stone-500">
+                      Recall the word
+                    </div>
+                  )}
+                  <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5F3EF] border border-[#E5E0D8] text-xs font-semibold text-stone-600 select-none">
+                    <HelpCircle size={13} className="text-stone-500" />
+                    <span>Reading & Meaning Hidden</span>
+                  </div>
+                </div>
+              )
             ) : (
               /* REVEALED: Full JpText + Readings + Audio (Zero duplicate kana sub-lines) */
               <motion.div

@@ -12,6 +12,9 @@ import {
   Eye,
   CheckCircle2,
   Sparkles,
+  Headphones,
+  BookOpen,
+  MessageCircle,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -21,6 +24,8 @@ export default function StudyDeckView() {
   const [revealedSet, setRevealedSet] = useState(() => new Set());
   const [engagedSet, setEngagedSet] = useState(() => new Set());
   const [justRevealed, setJustRevealed] = useState(false);
+  const [showOverview, setShowOverview] = useState(true);
+  const [studyMode, setStudyMode] = useState('standard');
 
   const cards = activeUnit?.study_cards || [];
   const currentCard = cards[currentIndex] || {};
@@ -60,6 +65,10 @@ export default function StudyDeckView() {
         } else if (currentIndex < totalCards - 1) {
           goNext();
         }
+        } else if (e.key === '1') {
+          e.preventDefault();
+          setEngagedSet(prev => new Set(prev).add(currentIndex));
+          if (currentIndex < totalCards - 1) goNext();
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         goNext();
@@ -93,6 +102,124 @@ export default function StudyDeckView() {
     .trim();
 
   const trapText = currentCard.pronunciation_tip || currentCard.trap_note || currentCard.phonetic_trap;
+  const focusSummary = activeUnit?.focus_summary || activeUnit?.summary || '';
+  const grammarCards = cards.filter(card =>
+    ['GRAMMAR', 'PHRASE'].includes(String(card.item_type || '').toUpperCase())
+  );
+  const trapCards = cards.filter(card =>
+    card.pronunciation_tip || card.trap_note || card.phonetic_trap
+  );
+
+  const clozeExample = (() => {
+    const targets = [cleanJapanese, currentCard.kana_only, currentCard.romaji]
+      .map(value => String(value || '').trim())
+      .filter(Boolean);
+    const candidates = (activeUnit?.exercises || [])
+      .flatMap(exercise => [
+        exercise.target_phrase,
+        exercise.correct_answer,
+        exercise.correct_answer_upgraded,
+        exercise.prompt,
+      ])
+      .filter(Boolean);
+
+    const example = candidates.find(candidate =>
+      targets.some(target => String(candidate).includes(target))
+    );
+    if (!example) return null;
+    let masked = String(example);
+    targets.sort((a, b) => b.length - a.length).forEach(target => {
+      masked = masked.replace(target, '[ ___ ]');
+    });
+    return masked;
+  })();
+
+  const practiceInConversation = () => {
+    setActiveView('live');
+  };
+
+  if (showOverview) {
+    return (
+      <div className="max-w-3xl mx-auto py-8 px-4">
+        <div className="flex items-center justify-between mb-5">
+          <button
+            onClick={() => setActiveView('roadmap')}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E5E0D8] text-stone-700 text-xs font-semibold"
+          >
+            <ArrowLeft size={16} /> Chapter Index
+          </button>
+          <span className="text-xs font-bold uppercase tracking-wider text-[#2B4C7E]">
+            Unit {activeUnit?.unit_number?.toString().padStart(2, '0')} • Learn in Context
+          </span>
+        </div>
+
+        <div className="bg-white border border-[#E5E0D8] rounded-3xl p-6 sm:p-8 shadow-sm">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EDF5EF] text-[#233E2B] border border-[#C5DEC9] text-xs font-bold uppercase tracking-wider mb-4">
+            <BookOpen size={13} /> Chapter Summary & Pattern Notes
+          </div>
+          <h1 className="text-2xl sm:text-3xl font-black text-stone-900 mb-3">
+            {activeUnit?.unit_title || activeUnit?.title || 'Study this chapter in context'}
+          </h1>
+          {focusSummary ? (
+            <p className="text-sm sm:text-base text-stone-700 leading-7 border-l-4 border-[#4A7C59] pl-4 mb-6">
+              {focusSummary}
+            </p>
+          ) : (
+            <p className="text-sm text-stone-600 mb-6">Review the chapter patterns before recalling the cards.</p>
+          )}
+
+          {grammarCards.length > 0 && (
+            <section className="mb-6">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[#2B4C7E] mb-3">Key patterns</h2>
+              <div className="grid sm:grid-cols-2 gap-3">
+                {grammarCards.slice(0, 6).map((card, index) => (
+                  <div key={`${card.japanese}-${index}`} className="rounded-2xl bg-[#F0F4F8] border border-[#D0DEEC] p-4">
+                    <div className="font-japanese font-bold text-lg text-stone-900">{card.japanese}</div>
+                    <div className="text-xs text-stone-600 mt-1">{card.romaji}</div>
+                    <div className="text-sm text-stone-700 mt-2">{card.english || card.english_meaning}</div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {trapCards.length > 0 && (
+            <section className="mb-6">
+              <h2 className="text-xs font-bold uppercase tracking-wider text-[#9A2E1A] mb-3">Marathi phonetic traps</h2>
+              <div className="space-y-2">
+                {trapCards.slice(0, 4).map((card, index) => (
+                  <div key={`${card.japanese}-${index}`} className="rounded-2xl bg-[#FDF2EF] border border-[#F5C6BC] p-4 flex gap-3">
+                    <AlertTriangle size={18} className="text-[#D94E34] shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-japanese font-bold text-stone-900">{card.japanese}</div>
+                      <div className="text-sm text-[#7F2415] font-marathi leading-6 mt-1">
+                        {card.pronunciation_tip || card.trap_note || card.phonetic_trap}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          <div className="grid sm:grid-cols-2 gap-3">
+            <button
+              onClick={() => setShowOverview(false)}
+              className="px-5 py-3.5 rounded-2xl bg-[#2B4C7E] hover:bg-[#1E3A63] text-white font-bold flex items-center justify-center gap-2"
+            >
+              <Sparkles size={18} /> Begin Study Cards
+            </button>
+            <button
+              onClick={practiceInConversation}
+              className="px-5 py-3.5 rounded-2xl bg-white border border-[#4A7C59] text-[#233E2B] font-bold flex items-center justify-center gap-2 hover:bg-[#EDF5EF]"
+            >
+              <MessageCircle size={18} /> Practice in Conversation
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-xl mx-auto py-8 px-4 flex flex-col min-h-[85vh] justify-between">
@@ -121,6 +248,27 @@ export default function StudyDeckView() {
             animate={{ width: `${((currentIndex + 1) / totalCards) * 100}%` }}
             transition={{ type: "spring", stiffness: 300, damping: 30 }}
           />
+        </div>
+        <div className="flex gap-2 mb-4 overflow-x-auto" aria-label="Study mode">
+          {[
+            ['standard', 'Standard Recall'],
+            ['cloze', 'Context Cloze'],
+            ['listening', 'Listening First'],
+          ].map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => setStudyMode(value)}
+              className={`px-3 py-2 rounded-xl border text-xs font-bold whitespace-nowrap transition-colors ${
+                studyMode === value
+                  ? 'bg-[#2B4C7E] border-[#2B4C7E] text-white'
+                  : 'bg-white border-[#E5E0D8] text-stone-600 hover:bg-[#F5F3EF]'
+              }`}
+            >
+              {value === 'listening' && <Headphones size={13} className="inline mr-1" />}
+              {label}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -168,15 +316,48 @@ export default function StudyDeckView() {
               </div>
             </div>
 
-            {/* Main Japanese Script (Clean Furigana & Romaji without duplicate kana sub-lines) */}
-            <div className="my-4">
-              <JpText
-                japanese={cleanJapanese}
-                romaji={currentCard.romaji}
-                kana={currentCard.kana_only}
-                size="3xl"
-              />
-            </div>
+            {/* Active Recall Prompt */}
+            {studyMode === 'cloze' ? (
+              <div className="my-5 w-full rounded-2xl bg-[#F0F4F8] border border-[#D0DEEC] p-5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#2B4C7E] mb-3">Fill in the missing Japanese</div>
+                <div className="font-japanese text-xl sm:text-2xl font-bold leading-9 text-stone-900">
+                  {clozeExample || `${cleanJapanese} — [ ___ ]`}
+                </div>
+                {isRevealed && (
+                  <div className="mt-4 pt-4 border-t border-[#D0DEEC]">
+                    <JpText
+                      japanese={cleanJapanese}
+                      romaji={currentCard.romaji}
+                      kana={currentCard.kana_only}
+                      size="2xl"
+                    />
+                  </div>
+                )}
+                <div className="text-sm text-stone-600 mt-3">
+                  English: {currentCard.english || currentCard.english_meaning || 'Recall the missing word'}
+                  {(currentCard.marathi || currentCard.marathi_meaning) && (
+                    <span className="block font-marathi mt-1">
+                      मराठी: {currentCard.marathi || currentCard.marathi_meaning}
+                    </span>
+                  )}
+                </div>
+              </div>
+            ) : studyMode === 'listening' && !isRevealed ? (
+              <div className="my-6 w-full rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] p-6">
+                <Headphones size={26} className="mx-auto text-[#2B4C7E] mb-3" />
+                <div className="text-sm font-bold text-stone-800">Listen before looking</div>
+                <div className="text-xs text-stone-500 mt-1">Japanese script is hidden until reveal</div>
+              </div>
+            ) : (
+              <div className="my-4">
+                <JpText
+                  japanese={cleanJapanese}
+                  romaji={currentCard.romaji}
+                  kana={currentCard.kana_only}
+                  size="3xl"
+                />
+              </div>
+            )}
 
             {/* Audio Button with Slow Toggle */}
             <div className="mt-2 mb-4">
@@ -248,6 +429,29 @@ export default function StudyDeckView() {
                     </div>
                   </motion.div>
                 )}
+
+                <div className="grid grid-cols-2 gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEngagedSet(prev => new Set(prev).add(currentIndex));
+                      if (currentIndex < totalCards - 1) goNext();
+                    }}
+                    className="py-3 rounded-2xl bg-[#FDF2EF] border border-[#F5C6BC] text-[#9A2E1A] text-sm font-bold"
+                  >
+                    Need Practice <span className="font-mono opacity-60 ml-1">[1]</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEngagedSet(prev => new Set(prev).add(currentIndex));
+                      if (currentIndex < totalCards - 1) goNext();
+                    }}
+                    className="py-3 rounded-2xl bg-[#4A7C59] border border-[#355940] text-white text-sm font-bold"
+                  >
+                    Got It <span className="font-mono opacity-80 ml-1">[Space]</span>
+                  </button>
+                </div>
               </motion.div>
             )}
           </motion.div>
@@ -274,10 +478,20 @@ export default function StudyDeckView() {
               setActiveView('exercises');
             }
           }}
-          className="flex items-center gap-2 px-5 sm:px-6 py-3 rounded-2xl bg-[#2B4C7E] hover:bg-[#1E3A63] text-white font-semibold shadow-md active:scale-95 transition-all cursor-pointer"
+          className="flex items-center gap-2 px-4 sm:px-5 py-3 rounded-2xl bg-[#2B4C7E] hover:bg-[#1E3A63] text-white font-semibold shadow-md active:scale-95 transition-all cursor-pointer"
         >
           <Play size={18} className="fill-white ml-0.5" />
-          <span>Start Drills</span>
+          <span>Drills</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={practiceInConversation}
+          className="flex items-center gap-2 px-4 sm:px-5 py-3 rounded-2xl bg-white border border-[#4A7C59] text-[#233E2B] font-semibold hover:bg-[#EDF5EF] shadow-xs transition-all cursor-pointer"
+        >
+          <MessageCircle size={18} />
+          <span className="hidden sm:inline">Practice in Conversation</span>
+          <span className="sm:hidden">Live</span>
         </button>
 
         <button
