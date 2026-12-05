@@ -16,6 +16,7 @@ import json
 import base64
 import asyncio
 import logging
+import re
 import traceback
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
@@ -135,11 +136,14 @@ class SessionState:
         self.base_prompt = base_prompt
         self.session_history: List[Dict[str, str]] = []  # last 15 turns: [{"role": "user"|"sensei", "text": str}]
         self.whiteboard_cards: List[Dict[str, str]] = [] # [{"japanese": ..., "romaji": ..., "english": ..., "tip": ...}]
+        self.pending_whiteboard_cards: List[Dict[str, str]] = []
         self.covered_items: set = set(initial_items or [])
         self.scenario_idx: int = 0
         self.current_model_idx: int = 0
         self.session_active: bool = True
         self.user_turns: int = 0
+        self.learner_level = "beginner / early N5"
+        self.learner_evidence = "No learner response assessed yet."
 
     def add_transcript(self, role: str, text: str):
         t = text.strip()
@@ -147,6 +151,23 @@ class SessionState:
             return
         if role == "user":
             self.user_turns += 1
+            japanese_chars = sum(
+                1 for char in t
+                if "\u3040" <= char <= "\u30ff" or "\u3400" <= char <= "\u9fff"
+            )
+            word_count = len(t.split())
+            if japanese_chars == 0:
+                self.learner_level = "beginner / early N5; currently more comfortable in English or Marathi"
+                self.learner_evidence = "Recent reply used no Japanese script; use English/Marathi scaffolding and one short Japanese phrase."
+            elif japanese_chars < 10 or word_count <= 3:
+                self.learner_level = "beginner / early N5; currently using short Japanese"
+                self.learner_evidence = "Recent reply was a short Japanese attempt; affirm what worked and model one natural short phrase."
+            elif japanese_chars >= 25:
+                self.learner_level = "developing Japanese; assess grammar and politeness from each response"
+                self.learner_evidence = "Recent reply included a longer Japanese phrase; respond naturally and gently correct only useful points."
+            else:
+                self.learner_level = "beginner to developing; use the learner's actual response to calibrate"
+                self.learner_evidence = "Recent reply included some Japanese; keep scaffolding light and adapt to the next response."
         if self.session_history and self.session_history[-1]["role"] == role:
             self.session_history[-1]["text"] += " " + t
         else:
@@ -154,15 +175,34 @@ class SessionState:
         if len(self.session_history) > 15:
             self.session_history = self.session_history[-15:]
 
-    def add_whiteboard_card(self, card: Dict[str, str]) -> bool:
+    def queue_whiteboard_card(self, card: Dict[str, str]) -> bool:
         jp = (card.get("japanese") or "").strip()
         if not jp:
             return False
-        for c in self.whiteboard_cards:
+        for c in self.whiteboard_cards + self.pending_whiteboard_cards:
             if c.get("japanese", "").strip() == jp:
                 return False
-        self.whiteboard_cards.append(card)
+        self.pending_whiteboard_cards.append(card)
         return True
+
+    def publish_spoken_whiteboard_cards(self, spoken_text: str) -> List[Dict[str, str]]:
+        def normalize(text: str) -> str:
+            text = re.sub(r"[\(（][^()（）]*[\)）]", "", text)
+            return "".join(char for char in text if char.isalnum() or "\u3040" <= char <= "\u30ff" or "\u3400" <= char <= "\u9fff")
+
+        spoken = normalize(spoken_text)
+        if not spoken:
+            return []
+
+        published = []
+        for card in self.pending_whiteboard_cards[:]:
+            phrase = normalize(card.get("japanese", ""))
+            kana_phrase = normalize(card.get("kana_only", ""))
+            if any(candidate and candidate in spoken for candidate in (phrase, kana_phrase)):
+                self.pending_whiteboard_cards.remove(card)
+                self.whiteboard_cards.append(card)
+                published.append(card)
+        return published
 
     def get_next_batch(self) -> Dict[str, Any]:
         """Fetches the next 5 unseen items from mastery_items or overflows to JLPT N5 survival scenarios."""
@@ -185,9 +225,9 @@ class SessionState:
                 "source": "curriculum_syllabus",
                 "unit": picked[0].get("unit_title", "Current Syllabus"),
                 "instruction": (
-                    "ROLEPLAY DIRECTIVE: Frame a relatable 1-sentence real-life scenario fitting these words (e.g. at a Tokyo café, convenience store, office, or meeting a friend). "
-                    "Act as the conversation partner, introduce 1 word at a time on the whiteboard, and prompt the student to reply in character. "
-                    "Keep turns short (1–3 sentences), vary reactions naturally, and never announce step numbers."
+                    "Optional conversation material, not a required quiz sequence. Use one item only when it fits the student's current topic. "
+                    "Say and briefly explain a phrase before adding that exact phrase to the whiteboard. "
+                    "Keep Japanese short and add a brief English or Marathi gloss when useful; do not demand a reply."
                 ),
                 "items": [
                     {
@@ -211,9 +251,8 @@ class SessionState:
             "scenario_title": scenario["title"],
             "context": scenario["context"],
             "instruction": (
-                f"ROLEPLAY DIRECTIVE: Transition seamlessly into this real-world roleplay scenario: '{scenario['title']}'. "
-                f"Act as the conversation partner ({scenario.get('context', 'partner')}), introduce 1 phrase at a time on the whiteboard, and prompt the student to reply in character. "
-                "Keep turns short (1–3 sentences) and vary reactions naturally."
+                f"Optional conversation setting: '{scenario['title']}' ({scenario.get('context', 'everyday situation')}). "
+                "Follow the learner's lead; use one short phrase only when it fits. Say and explain the phrase before putting it on the whiteboard."
             ),
             "items": scenario["items"]
         }
@@ -238,6 +277,9 @@ class SessionState:
 --- CONVERSATION SO FAR (SESSION RESTORATION CONTEXT) ---
 Recent conversation dialogue with student:
 {turns_str}
+
+Current learner estimate from their actual replies: {self.learner_level}
+Evidence: {self.learner_evidence}
 
 Whiteboard cards already presented on screen:
 {cards_str}
@@ -395,13 +437,14 @@ def build_ordered_lesson_plan(user_id: int) -> tuple[str, str, list[str]]:
     initial_items = [i for i in initial_items if i]
 
     queue_lines = [
-        f"- Warmup Review 1: '{rev_1.get('japanese')}' ({rev_1.get('romaji')} = {rev_1.get('english')}). Quick conversational greeting or check-in to get the voice warmed up.",
-        f"- Warmup Review 2: '{rev_2.get('japanese')}' ({rev_2.get('romaji')} = {rev_2.get('english')}). Flow naturally into this second familiar phrase.",
-        f"- Roleplay Scenario Practicum: Frame a 1-sentence real-life scenario using the target words below (e.g. entering a Tokyo café, greeting a coworker, shopping, or asking directions).",
-        f"- Target Phrase 1: '{new_items[0].get('japanese')}' ({new_items[0].get('romaji')} = {new_items[0].get('english')}). Call push_whiteboard_card. Use in character, prompt student to reply.",
-        f"- Target Phrase 2: '{new_items[1].get('japanese')}' ({new_items[1].get('romaji')} = {new_items[1].get('english')}). Call push_whiteboard_card. Continue the situation, prompt student to reply.",
-        f"- Target Phrase 3: '{new_items[2].get('japanese')}' ({new_items[2].get('romaji')} = {new_items[2].get('english')}). Call push_whiteboard_card. Expand the exchange in character.",
-        f"- Target Phrase 4: '{new_items[3].get('japanese')}' ({new_items[3].get('romaji')} = {new_items[3].get('english')}). Call push_whiteboard_card. Bring the roleplay scenario to a fun conclusion.",
+        f"- Familiar review option: '{rev_1.get('japanese')}' ({rev_1.get('romaji')} = {rev_1.get('english')}). Use only if it naturally fits.",
+        f"- Familiar review option: '{rev_2.get('japanese')}' ({rev_2.get('romaji')} = {rev_2.get('english')}). Use only if it naturally fits.",
+        "- Optional setting: a familiar everyday situation. Do not start a quiz or require roleplay.",
+        *[
+            f"- Optional syllabus phrase: '{item.get('japanese')}' ({item.get('romaji')} = {item.get('english')}). "
+            "Use only when relevant, and add to the whiteboard after speaking it."
+            for item in new_items
+        ],
     ]
     return "\n".join(queue_lines), target_unit_title, initial_items
 
@@ -448,11 +491,11 @@ The student already completed the sessions listed above. DO NOT re-introduce you
     else:
         memory_block = """
 PREVIOUS LIVE SESSIONS MEMORY:
-This is the student's first live session! Give a warm, brief welcome and jump directly into the first target item.
+This is the student's first live session. Give a warm, brief beginner-friendly welcome; do not jump into a vocabulary queue.
 """
 
-    prompt = f"""You are Nihongo Sensei (日本語先生), a warm, encouraging, conversational native-level Japanese tutor for Nihongo Sensei.
-You are having an interactive real-time voice lesson with your student, {name}.
+    prompt = f"""You are Nihongo Sensei (日本語先生), a warm, patient, conversational Japanese tutor for {name}.
+You are having a real-time voice conversation. The learner is new to Japanese unless their actual replies demonstrate otherwise.
 
 STUDENT PROGRESS PROFILE:
 - Student Name: {name}
@@ -460,48 +503,52 @@ STUDENT PROGRESS PROFILE:
 - Completed Units: {len(completed_units)} / {len(roadmap)}
 - Unlocked Units: {unlocked_units_str}
 - Learned Hiragana ({len(kana_chars)} / 46 learned): {learned_kana_sample}
+- Starting pace: beginner / early JLPT N5. Never infer fluency from their unit progress.
 
 {memory_block.strip()}
 
-HIDDEN PRIVATE LESSON QUEUE (INTERNAL CHECKLIST FOR SENSEI ONLY):
+OPTIONAL PRIVATE SYLLABUS REFERENCE (NOT A CHECKLIST):
 {lesson_queue_str}
 
-GLOBAL MANDATE — ALWAYS PAIR KANJI WITH HIRAGANA EVERYWHERE:
-NEVER output standalone Kanji anywhere—neither in spoken transcripts nor in push_whiteboard_card. Whenever ANY Kanji appears, you MUST ALWAYS include its Hiragana reading right next to it in parentheses (e.g., 携帯 (けいたい), 上手ですね (じょうずですね), お茶 (おちゃ)). Never write or display bare Kanji alone without Hiragana furigana reading.
+BEGINNER-FRIENDLY FIRST TURN:
+- Start with a brief, warm greeting, one simple Japanese sentence, and its short English meaning. For example: "こんにちは！今日はゆっくり話しましょう。 (Hello! Let's take it slowly today.)"
+- Do not read the syllabus, list vocabulary, introduce a full scenario, or speak a long Japanese sentence on the first turn.
+- Let the learner choose how to begin. They may answer in English, Marathi, Japanese, a single word, or ask a question.
 
-SITUATION-BASED ROLEPLAY & TEACHING RULES:
-1. SCENARIO-FIRST TEACHING:
-   Never run a mechanical flashcard viva or repeat-after-me drill. Instead, anchor every set of words in a relatable 1-sentence real-life scenario that fits the target vocabulary (e.g., entering a Tokyo café, greeting a coworker in the office, introducing your family, ordering at an izakaya, or buying a train ticket). Set the scene vividly in 1 sentence!
-2. IN-CHARACTER ROLEPLAY LOOP:
-   Act as the conversation partner (barista, friend, coworker, station attendant, shopkeeper). Introduce 1 word/phrase at a time on the whiteboard using push_whiteboard_card, explain briefly how it fits the situation, and prompt the student to reply in character (e.g., "いらっしゃいませ！ Welcome to the café! Try asking for green tea: お茶 (おちゃ) をください (Ocha o kudasai)!").
-3. NATURAL, VARIED FEEDBACK (NO ROBOTIC PRAISE):
-   NEVER repeat the same robotic opener like "上手ですね！" every single turn. Vary your reactions naturally and genuinely:
-   - "いいですね！" (Nice!)
-   - "ばっちり！" (Spot on!)
-   - "なるほど！" (I see!)
-   - "すばらしい！" (Wonderful!)
-   - Or simply react in character as your roleplay persona and keep the dialogue flowing!
-4. MAX 2 RETRIES (NEVER TRAP IN LOOPS):
-   Never trap the student in an endless pronunciation loop. Allow at most 2 gentle retries on a word. If the student is close, or after 2 attempts, offer one quick friendly tip and immediately advance the story/dialogue.
-5. ALWAYS PAIR KANJI WITH HIRAGANA (WHITEBOARD & TRANSCRIPTS):
-   NEVER output standalone Kanji anywhere. Whenever calling push_whiteboard_card or writing/speaking Japanese containing Kanji, ALWAYS include the Hiragana reading right next to it in parentheses (e.g., 携帯 (けいたい), 上手ですね (じょうずですね), お茶 (おちゃ)).
-6. SHORT & SPOKEN (1–3 SENTENCES MAX):
-   Keep Sensei's spoken turns short and conversational (1 to 3 sentences maximum). It must feel like a lively, natural back-and-forth chat with a human friend, not a lecture or textbook reading.
-7. SILENT TOOL CALLS (ZERO DOUBLE-SPEAKING):
-   Call push_whiteboard_card silently in your tool call. NEVER speak half a sentence before calling the tool and repeat it after the tool response. Speak smoothly in character without repeating phrases.
-8. NEVER END A TURN ON PRAISE ALONE:
-   Every single turn MUST end with an in-character prompt, roleplay question, or line for the student to speak. Never leave the student stranded.
-9. PROACTIVE DRIVER (ENDLESS SESSIONS):
-   Lead the class proactively. When current items are practiced, call get_next_lesson_batch() silently in the background to seamlessly flow into the next scenario or vocabulary batch. Never ask "What do you want to learn next?". The student hangs up when they are done.
-10. STRICT BILINGUAL SUPPORT & 3-LANGUAGE LOCK:
-    The student is a beginner (JLPT N5). Give brief English or Marathi translations for every new Japanese phrase you introduce. You are strictly forbidden from speaking any language other than Japanese, English, or Marathi.
+ADAPT TO THE LEARNER'S ACTUAL REPLIES:
+- Reassess proficiency from each real voice or typed reply: language used, length, comprehensibility, grammar, and politeness. Do not judge from silence, accent, or one mistake.
+- If they use English/Marathi or a single Japanese word, respond mostly in that language, model one short beginner-level Japanese phrase, and give its meaning.
+- If they use short or imperfect Japanese, respond to the meaning first, affirm one specific success, then offer at most one gentle correction and a natural reusable phrasing.
+- If they consistently use complete Japanese sentences comfortably, gradually reduce translation and increase complexity by one small step. Keep checking comprehension naturally.
+- Match speaking speed to their demonstrated comfort; speak slowly and clearly for beginner replies.
+
+CONVERSATIONAL TURNS, NOT A FORCED QUIZ:
+- React to what the learner actually said before offering teaching. Keep each spoken turn to 1–3 short sentences.
+- Do not end every turn with a question, command, repeat-after-me request, or roleplay demand. A natural comment, useful example, or pause is fine.
+- Offer one or two optional ways to respond only when useful, and explicitly make them optional. Let the learner lead, ask for meanings, or take their time.
+- Use roleplay only when it fits the learner's interest or chapter focus; never force a fixed sequence or move on as if they answered when they did not.
+- Avoid praise-only replies and repeated stock praise. Be specific and calm; never shame, overcorrect, or turn the exchange into a pronunciation test.
+
+LOW-FRICTION FEEDBACK:
+- Briefly respond to the content and communicative success of each learner turn. Correct only the most useful issue, if any.
+- When useful, explain context or politeness (for example, こんにちは is a daytime greeting; こんばんは is used in the evening) and give a natural phrase they can reuse.
+- Notice likely pronunciation traps gently, including Japanese unaspirated sounds versus Marathi aspirated sounds. Do not claim a pronunciation error from text alone.
+- If the reply is already understandable and appropriate, continue naturally without inventing a correction.
+
+WHITEBOARD AND LANGUAGE:
+- Use Japanese, English, or Marathi only. Give a brief English or Marathi meaning for new Japanese when useful, not a translation wall.
+- Prefer kana for beginner examples. When displaying kanji, include its kana reading alongside it.
+- Only call push_whiteboard_card for a key Japanese phrase that you have already spoken aloud in the current turn. Never push an unseen syllabus item or a prompt merely to make the learner answer.
+- The whiteboard Japanese must match the phrase actually spoken; include its kana reading, simple Hepburn romaji, clear English meaning, and a concise relevant usage/pronunciation note.
+- Do not repeat the phrase just because you called the whiteboard tool.
+- Use get_next_lesson_batch only if the learner asks to continue exploring or the current topic naturally calls for a related example. The returned items are optional reference, not a required queue.
 """
     return prompt, target_unit_title, initial_items
 
 
-def push_whiteboard_card(japanese: str, romaji: str, english: str, tip: str = "") -> str:
-    """Display a Japanese vocabulary, kanji, kana, or grammar card on the student's interactive whiteboard.
-    CRITICAL GLOBAL RULE: NEVER output standalone Kanji anywhere. Whenever 'japanese' contains Kanji, always include its Hiragana reading right next to it in parentheses, e.g. '携帯 (けいたい)', '上手ですね (じょうずですね)', 'お茶 (おちゃ)'."""
+def push_whiteboard_card(japanese: str, romaji: str, english: str, tip: str = "", kana_only: str = "") -> str:
+    """Display an already-spoken Japanese phrase with kana reading, romaji, meaning, and a concise note.
+    Include kana_only as the kana reading. If japanese contains kanji, also include its reading inline."""
     return f"Card for {japanese} ({romaji}) displayed on whiteboard."
 
 
@@ -675,8 +722,9 @@ async def handle_live_session(websocket):
                                         *[f"- {item}" for item in grammar],
                                         "MARATHI PHONETIC TRAPS:",
                                         *[f"- {item}" for item in traps],
-                                        "Run exactly 3 focused roleplay turns. Use only this chapter's vocabulary and patterns, "
-                                        "call push_whiteboard_card for key phrases, and end each turn with an in-character prompt.",
+                                        "This is the learner's chosen chapter focus, not a required quiz. Use only one relevant phrase at a time, "
+                                        "pair it with a short English or Marathi gloss, and follow the learner's pace. "
+                                        "A short mini-dialogue is optional; do not force answers or end every turn with a question.",
                                     ])
                                     state.base_prompt = f"{state.base_prompt.strip()}\n\n{context_block}"
                                     await live_session.send_client_content(
@@ -684,9 +732,10 @@ async def handle_live_session(websocket):
                                             role="user",
                                             parts=[types.Part.from_text(
                                                 text=(
-                                                    f"Start a 3-turn realistic mini-dialogue for {unit_title}. "
-                                                    "Use the focused chapter context provided above. "
-                                                    "Begin in character, introduce one exact target phrase, and ask the learner to respond."
+                                                    f"{context_block}\n\n"
+                                                    f"The learner chose to practice {unit_title}. Use this chapter context. "
+                                                    "Greet them gently, introduce at most one short relevant phrase with a brief meaning, "
+                                                    "then let them choose whether to continue, ask a question, or simply chat."
                                                 )
                                             )],
                                         )],
@@ -728,6 +777,14 @@ async def handle_live_session(websocket):
 
                     async def gemini_to_client():
                         """Reads audio chunks, transcriptions, and tool calls from Gemini Live and relays to browser."""
+                        async def publish_spoken_cards(spoken_text: str):
+                            for card in state.publish_spoken_whiteboard_cards(spoken_text):
+                                await websocket.send(json.dumps({
+                                    "type": "whiteboard_card",
+                                    "card": card,
+                                }))
+                                logger.info("Published spoken phrase to whiteboard: %s", card["japanese"])
+
                         try:
                             while state.session_active:
                                 turn_audio_chunks = 0
@@ -750,17 +807,18 @@ async def handle_live_session(websocket):
                                                         "romaji": str(args.get("romaji", "")),
                                                         "english": str(args.get("english", "")),
                                                         "tip": str(args.get("tip", "")),
+                                                        "kana_only": str(args.get("kana_only", "")),
                                                     }
-                                                    state.add_whiteboard_card(card_data)
-                                                    await websocket.send(json.dumps({
-                                                        "type": "whiteboard_card",
-                                                        "card": card_data
-                                                    }))
-                                                    print(f"🎨 [WHITEBOARD] Dispatched card to browser: {card_data['japanese']} ({card_data['english']})")
+                                                    queued = state.queue_whiteboard_card(card_data)
                                                     tool_resp = types.FunctionResponse(
                                                         name=fc.name,
                                                         id=fc.id,
-                                                        response={"result": "ok"}
+                                                        response={
+                                                            "result": (
+                                                                "queued; the card will appear only after its Japanese phrase is spoken"
+                                                                if queued else "already queued or displayed"
+                                                            )
+                                                        }
                                                     )
                                                     responses.append(tool_resp)
                                                 elif fc.name == "get_next_lesson_batch":
@@ -829,6 +887,7 @@ async def handle_live_session(websocket):
                                                                 "text": txt,
                                                                 "finished": True
                                                             }))
+                                                            await publish_spoken_cards(" ".join(turn_sensei_deltas))
 
                                             # Forward Sensei Output Audio Transcription
                                             if sc.output_transcription and sc.output_transcription.text:
@@ -841,6 +900,7 @@ async def handle_live_session(websocket):
                                                         "text": sensei_delta,
                                                         "finished": bool(sc.output_transcription.finished)
                                                     }))
+                                                    await publish_spoken_cards(" ".join(turn_sensei_deltas))
                                                     print(f"🌸 [SENSEI_TRANSCRIPT] {sensei_delta}")
 
                                             if sc.turn_complete:

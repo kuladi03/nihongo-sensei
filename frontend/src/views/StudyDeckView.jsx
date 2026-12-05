@@ -15,26 +15,87 @@ import {
   Headphones,
   BookOpen,
   MessageCircle,
+  ChevronDown,
+  RefreshCw,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getSentenceBreakdown } from '../utils/studyBreakdown';
 
 export default function StudyDeckView() {
-  const { activeUnit, setActiveView, openUnit } = useApp();
+  const { activeUnit, dueItems, setActiveView, openUnit, gradeReviewItem, progressSyncState } = useApp();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [revealedSet, setRevealedSet] = useState(() => new Set());
   const [engagedSet, setEngagedSet] = useState(() => new Set());
   const [justRevealed, setJustRevealed] = useState(false);
   const [showOverview, setShowOverview] = useState(true);
   const [studyMode, setStudyMode] = useState('standard');
+  const [selectedPreset, setSelectedPreset] = useState('full');
+  const [completedIds, setCompletedIds] = useState(() => new Set());
+  const [savedResume, setSavedResume] = useState(null);
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
 
-  const cards = activeUnit?.study_cards || [];
+  const allCards = activeUnit?.study_cards || [];
+  const dueIds = new Set((dueItems || []).map(item => String(item.id)));
+  const cards = selectedPreset === 'warmup'
+    ? [...allCards]
+        .sort((a, b) => {
+          const aDue = dueIds.has(String(a.id)) ? 1 : 0;
+          const bDue = dueIds.has(String(b.id)) ? 1 : 0;
+          const aTrap = a.pronunciation_tip || a.trap_note || a.phonetic_trap ? 1 : 0;
+          const bTrap = b.pronunciation_tip || b.trap_note || b.phonetic_trap ? 1 : 0;
+          return (bDue + bTrap) - (aDue + aTrap);
+        })
+        .slice(0, 12)
+    : allCards;
   const currentCard = cards[currentIndex] || {};
   const totalCards = cards.length;
   const isRevealed = revealedSet.has(currentIndex);
   const isEngaged = engagedSet.has(currentIndex);
+  const sessionKey = activeUnit?.unit_number
+    ? `nihongo-study-session:${activeUnit.unit_number}`
+    : null;
+
+  useEffect(() => {
+    if (!sessionKey) return;
+    try {
+      const saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
+      if (saved) setSavedResume(saved);
+    } catch {
+      setSavedResume(null);
+    }
+  }, [sessionKey]);
+
+  useEffect(() => {
+    if (!sessionKey || showOverview) return;
+    const state = {
+      currentIndex,
+      studyMode,
+      selectedPreset,
+      completedIds: Array.from(completedIds),
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(sessionKey, JSON.stringify(state));
+  }, [sessionKey, currentIndex, studyMode, selectedPreset, completedIds, showOverview]);
+
+  const cardId = currentCard.id || currentCard.japanese || currentCard.kana_only;
 
   const goNext = () => {
     if (isEngaged && currentIndex < totalCards - 1) {
+      setCompletedIds(prev => new Set(prev).add(String(cardId)));
+      setBreakdownOpen(false);
+      setCurrentIndex(prev => prev + 1);
+    }
+  };
+
+  const gradeAndAdvance = (quality) => {
+    if (!isRevealed) return;
+    setCompletedIds(prev => new Set(prev).add(String(cardId)));
+    setEngagedSet(prev => new Set(prev).add(currentIndex));
+    setBreakdownOpen(false);
+    if (currentCard.id) {
+      void gradeReviewItem(currentCard.id, quality);
+    }
+    if (currentIndex < totalCards - 1) {
       setCurrentIndex(prev => prev + 1);
     }
   };
@@ -62,13 +123,20 @@ export default function StudyDeckView() {
         e.preventDefault();
         if (!isRevealed) {
           revealCurrent();
-        } else if (currentIndex < totalCards - 1) {
-          goNext();
+        } else {
+          gradeAndAdvance(4);
         }
-        } else if (e.key === '1') {
+      } else if (e.key === '1') {
+        e.preventDefault();
+        if (isRevealed) gradeAndAdvance(1);
+      } else if (e.key === 'a' || e.key === 'A' || e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('nihongo-replay-audio'));
+      } else if (e.key === 'b' || e.key === 'B') {
+        if (isRevealed) {
           e.preventDefault();
-          setEngagedSet(prev => new Set(prev).add(currentIndex));
-          if (currentIndex < totalCards - 1) goNext();
+          setBreakdownOpen(prev => !prev);
+        }
       } else if (e.code === 'ArrowRight') {
         e.preventDefault();
         goNext();
@@ -154,6 +222,59 @@ export default function StudyDeckView() {
         </div>
 
         <div className="bg-white border border-[#E5E0D8] rounded-3xl p-6 sm:p-8 shadow-sm">
+          {savedResume && (
+            <div className="mb-5 p-4 rounded-2xl bg-[#EDF5EF] border border-[#C5DEC9] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-sm font-bold text-[#233E2B]">Resume your chapter session?</div>
+                <div className="text-xs text-stone-600 mt-0.5">
+                  Continue from card {(savedResume.currentIndex || 0) + 1}
+                  {savedResume.completedIds?.length ? ` · ${savedResume.completedIds.length} completed` : ''}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setCurrentIndex(savedResume.currentIndex || 0);
+                  setStudyMode(savedResume.studyMode || 'standard');
+                  setSelectedPreset(savedResume.selectedPreset || 'full');
+                  setCompletedIds(new Set(savedResume.completedIds || []));
+                  setShowOverview(false);
+                }}
+                className="px-4 py-2 rounded-xl bg-[#4A7C59] text-white text-xs font-bold"
+              >
+                Resume
+              </button>
+            </div>
+          )}
+
+          <div className="mb-6">
+            <div className="text-xs font-bold uppercase tracking-wider text-stone-500 mb-2">Session preset</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {[
+                ['warmup', '5-Min Warmup', 'Due + weak + traps · 12 cards'],
+                ['full', 'Full Chapter', 'Every chapter item'],
+                ['listening', 'Listening Focus', 'Audio first · script hidden'],
+              ].map(([value, label, detail]) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => {
+                    setSelectedPreset(value === 'listening' ? 'full' : value);
+                    setStudyMode(value === 'listening' ? 'listening' : 'standard');
+                  }}
+                  className={`p-3 rounded-2xl border text-left transition-colors ${
+                    (value === 'listening' ? studyMode === 'listening' : selectedPreset === value)
+                      ? 'bg-[#2B4C7E] border-[#2B4C7E] text-white'
+                      : 'bg-white border-[#E5E0D8] text-stone-700 hover:bg-[#F5F3EF]'
+                  }`}
+                >
+                  <div className="text-sm font-bold">{label}</div>
+                  <div className={`text-[11px] mt-1 ${value === 'listening' && studyMode === 'listening' ? 'text-white/70' : 'text-stone-500'}`}>{detail}</div>
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EDF5EF] text-[#233E2B] border border-[#C5DEC9] text-xs font-bold uppercase tracking-wider mb-4">
             <BookOpen size={13} /> Chapter Summary & Pattern Notes
           </div>
@@ -204,7 +325,18 @@ export default function StudyDeckView() {
 
           <div className="grid sm:grid-cols-2 gap-3">
             <button
-              onClick={() => setShowOverview(false)}
+              onClick={() => {
+                if (savedResume) {
+                  localStorage.removeItem(sessionKey);
+                  setSavedResume(null);
+                }
+                setCurrentIndex(0);
+                setRevealedSet(new Set());
+                setEngagedSet(new Set());
+                setCompletedIds(new Set());
+                setBreakdownOpen(false);
+                setShowOverview(false);
+              }}
               className="px-5 py-3.5 rounded-2xl bg-[#2B4C7E] hover:bg-[#1E3A63] text-white font-bold flex items-center justify-center gap-2"
             >
               <Sparkles size={18} /> Begin Study Cards
@@ -249,6 +381,15 @@ export default function StudyDeckView() {
             transition={{ type: "spring", stiffness: 300, damping: 30 }}
           />
         </div>
+        {progressSyncState !== 'idle' && (
+          <div className={`mb-3 text-[11px] font-semibold flex items-center gap-1.5 ${
+            progressSyncState === 'error' ? 'text-[#9A2E1A]' : 'text-stone-500'
+          }`}>
+            {progressSyncState === 'syncing' ? (
+              <><RefreshCw size={12} className="animate-spin" /> Syncing progress</>
+            ) : progressSyncState === 'synced' ? 'Progress saved' : 'Progress sync failed'}
+          </div>
+        )}
         <div className="flex gap-2 mb-4 overflow-x-auto" aria-label="Study mode">
           {[
             ['standard', 'Standard Recall'],
@@ -366,6 +507,7 @@ export default function StudyDeckView() {
                 size="lg"
                 showSlowToggle={true}
                 label="Listen"
+                autoPlay={studyMode === 'listening'}
                 onInteraction={() => setEngagedSet(prev => new Set(prev).add(currentIndex))}
               />
             </div>
@@ -430,23 +572,76 @@ export default function StudyDeckView() {
                   </motion.div>
                 )}
 
+                {getSentenceBreakdown(
+                  cleanJapanese,
+                  currentCard.english || currentCard.english_meaning,
+                  currentCard.marathi || currentCard.marathi_meaning,
+                  trapText
+                ) && (
+                  <div className="w-full mt-3 rounded-2xl border border-[#E5E0D8] overflow-hidden text-left">
+                    <button
+                      type="button"
+                      onClick={() => setBreakdownOpen(prev => !prev)}
+                      className="w-full px-4 py-3 bg-[#F5F3EF] flex items-center justify-between text-sm font-bold text-stone-700"
+                    >
+                      <span>Breakdown</span>
+                      <span className="flex items-center gap-1 text-[10px] font-mono opacity-70">
+                        [B] <ChevronDown size={14} className={breakdownOpen ? 'rotate-180' : ''} />
+                      </span>
+                    </button>
+                    {breakdownOpen && (
+                      <div className="p-4 space-y-4 bg-white">
+                        {(() => {
+                          const breakdown = getSentenceBreakdown(
+                            cleanJapanese,
+                            currentCard.english || currentCard.english_meaning,
+                            currentCard.marathi || currentCard.marathi_meaning,
+                            trapText
+                          );
+                          return (
+                            <>
+                              <div className="flex flex-wrap gap-2">
+                                {breakdown.chunks.map((chunk, index) => (
+                                  <div key={`${chunk.text}-${index}`} className="px-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8]">
+                                    <div className="font-japanese font-bold text-stone-900 text-base">{chunk.text}</div>
+                                    <div className="text-xs text-stone-600 mt-1">{chunk.meaning}</div>
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="grid sm:grid-cols-2 gap-3 text-sm">
+                                <div className="p-3 rounded-xl bg-[#F0F4F8] border border-[#D0DEEC]">
+                                  <div className="text-[10px] font-bold uppercase text-[#2B4C7E] mb-1">Register</div>
+                                  {breakdown.register}
+                                </div>
+                                <div className="p-3 rounded-xl bg-[#EDF5EF] border border-[#C5DEC9]">
+                                  <div className="text-[10px] font-bold uppercase text-[#233E2B] mb-1">Meaning</div>
+                                  {breakdown.english}
+                                </div>
+                              </div>
+                              {(breakdown.marathi || breakdown.trap) && (
+                                <div className="p-3 rounded-xl bg-[#FDF2EF] border border-[#F5C6BC] text-sm text-[#7F2415] font-marathi leading-7">
+                                  मराठी: {breakdown.marathi || breakdown.trap}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => {
-                      setEngagedSet(prev => new Set(prev).add(currentIndex));
-                      if (currentIndex < totalCards - 1) goNext();
-                    }}
+                    onClick={() => gradeAndAdvance(1)}
                     className="py-3 rounded-2xl bg-[#FDF2EF] border border-[#F5C6BC] text-[#9A2E1A] text-sm font-bold"
                   >
                     Need Practice <span className="font-mono opacity-60 ml-1">[1]</span>
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      setEngagedSet(prev => new Set(prev).add(currentIndex));
-                      if (currentIndex < totalCards - 1) goNext();
-                    }}
+                    onClick={() => gradeAndAdvance(4)}
                     className="py-3 rounded-2xl bg-[#4A7C59] border border-[#355940] text-white text-sm font-bold"
                   >
                     Got It <span className="font-mono opacity-80 ml-1">[Space]</span>

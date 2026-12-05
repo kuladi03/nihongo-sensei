@@ -30,6 +30,7 @@ export function AppProvider({ children }) {
   const [syncing, setSyncing] = useState(false);
   const [syncStatus, setSyncStatus] = useState(null);
   const [notification, setNotification] = useState(null);
+  const [progressSyncState, setProgressSyncState] = useState('idle'); // idle | syncing | synced | error
 
   // Persist script mode
   useEffect(() => {
@@ -310,7 +311,9 @@ export function AppProvider({ children }) {
       // 'Space': Replay audio in active drill/card
       else if (e.code === 'Space') {
         e.preventDefault();
-        window.dispatchEvent(new CustomEvent('nihongo-replay-audio'));
+        if (activeView !== 'study_deck' && activeView !== 'weak_gym') {
+          window.dispatchEvent(new CustomEvent('nihongo-replay-audio'));
+        }
       }
       // '1' - '4': Select drill option
       else if (['1', '2', '3', '4'].includes(e.key)) {
@@ -324,7 +327,7 @@ export function AppProvider({ children }) {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cycleScriptMode]);
+  }, [cycleScriptMode, activeView]);
 
   // Sync with Notion + Build
   const syncNotion = async () => {
@@ -485,17 +488,49 @@ export function AppProvider({ children }) {
 
   // Grade individual SM-2 item
   const gradeReviewItem = async (itemId, quality) => {
-    const res = await authFetch('/api/review/grade', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ item_id: itemId, quality }),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      return data;
-    }
-    const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.error || 'Failed to update review grade');
+    const previousDueItems = dueItems;
+    const previousXp = xp;
+    const optimisticXp = quality >= 4 ? 5 : quality >= 3 ? 3 : 1;
+
+    setDueItems(prev => prev.filter(item => String(item.id) !== String(itemId)));
+    setXp(prev => prev + optimisticXp);
+    setUser(prev => prev ? { ...prev, xp: (prev.xp || 0) + optimisticXp } : prev);
+    setProgressSyncState('syncing');
+
+    const syncGrade = async (attempt = 1) => {
+      try {
+        const res = await authFetch('/api/review/grade', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ item_id: itemId, quality }),
+        });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || 'Failed to update review grade');
+        }
+        const data = await res.json();
+        setProgressSyncState('synced');
+        setTimeout(() => setProgressSyncState('idle'), 1600);
+        return data;
+      } catch (err) {
+        if (attempt < 2) {
+          setTimeout(() => syncGrade(attempt + 1), 900);
+          return null;
+        }
+        setDueItems(previousDueItems);
+        setXp(previousXp);
+        setUser(prev => prev ? { ...prev, xp: previousXp } : prev);
+        setProgressSyncState('error');
+        showToast('Could not sync review progress. Changes were rolled back.', 'error');
+        return null;
+      }
+    };
+
+    const result = syncGrade();
+    return result instanceof Promise ? await Promise.race([
+      result,
+      new Promise(resolve => setTimeout(() => resolve({ optimistic: true }), 50)),
+    ]) : result;
   };
 
   const addXp = (amount) => {
@@ -535,6 +570,7 @@ export function AppProvider({ children }) {
         syncStatus,
         fetchSyncStatus,
         notification,
+        progressSyncState,
         showToast,
         syncNotion,
         fetchUnitData,

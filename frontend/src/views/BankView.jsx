@@ -9,14 +9,17 @@ import {
   AlertTriangle,
   ArrowLeft,
   RefreshCw,
+  ChevronDown,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
+import { getSentenceBreakdown } from '../utils/studyBreakdown';
 
 export default function BankView() {
   const { bankItems = [], bankLoading, fetchBank, setActiveView } = useApp();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedUnit, setSelectedUnit] = useState('ALL');
   const [selectedType, setSelectedType] = useState('ALL');
+  const [openBreakdowns, setOpenBreakdowns] = useState(() => new Set());
 
   // Trigger fetch on mount to guarantee bank is never empty
   useEffect(() => {
@@ -307,6 +310,65 @@ export default function BankView() {
                       <p className="text-sm text-[#7F2415] font-marathi font-semibold leading-7 tracking-wide">
                         {item.trap_note || item.phonetic_trap || item.pronunciation_tip}
                       </p>
+                    </div>
+                  )}
+
+                  {getSentenceBreakdown(
+                    item.japanese || item.kana_only,
+                    item.english || item.english_meaning,
+                    item.marathi || item.marathi_meaning,
+                    item.trap_note || item.phonetic_trap || item.pronunciation_tip
+                  ) && (
+                    <div className="mt-3 rounded-2xl border border-[#E5E0D8] overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const key = String(item.id || `${item.unit_number}-${item.japanese}`);
+                          setOpenBreakdowns(prev => {
+                            const next = new Set(prev);
+                            if (next.has(key)) next.delete(key);
+                            else next.add(key);
+                            return next;
+                          });
+                        }}
+                        className="w-full px-3 py-2.5 bg-[#F5F3EF] flex items-center justify-between text-xs font-bold text-stone-700"
+                      >
+                        <span>Breakdown [B]</span>
+                        <ChevronDown size={14} />
+                      </button>
+                      {openBreakdowns.has(String(item.id || `${item.unit_number}-${item.japanese}`)) && (
+                        <div className="p-3 space-y-3 bg-white">
+                          {(() => {
+                            const breakdown = getSentenceBreakdown(
+                              item.japanese || item.kana_only,
+                              item.english || item.english_meaning,
+                              item.marathi || item.marathi_meaning,
+                              item.trap_note || item.phonetic_trap || item.pronunciation_tip
+                            );
+                            return (
+                              <>
+                                <div className="flex flex-wrap gap-2">
+                                  {breakdown.chunks.map((chunk, chunkIndex) => (
+                                    <div key={`${chunk.text}-${chunkIndex}`} className="px-2.5 py-2 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8]">
+                                      <div className="font-japanese font-bold text-stone-900">{chunk.text}</div>
+                                      <div className="text-[11px] text-stone-600 mt-1">{chunk.meaning}</div>
+                                    </div>
+                                  ))}
+                                </div>
+                                <div className="text-xs p-2.5 rounded-xl bg-[#F0F4F8] border border-[#D0DEEC]">
+                                  <span className="font-bold text-[#2B4C7E] mr-1">Register:</span>
+                                  {breakdown.register}
+                                </div>
+                                {(breakdown.marathi || breakdown.trap) && (
+                                  <div className="text-xs p-2.5 rounded-xl bg-[#FDF2EF] border border-[#F5C6BC] text-[#7F2415] font-marathi leading-6">
+                                    मराठी: {breakdown.marathi || breakdown.trap}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

@@ -8,6 +8,7 @@ import {
   Sparkles,
   Dumbbell,
   AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -83,6 +84,10 @@ export default function RoadmapView() {
                       {block.map((unit) => {
                         const isCompleted = Boolean(unit.is_completed);
                         const isLocked = Boolean(unit.is_locked);
+                        let savedSession = null;
+                        try {
+                          savedSession = JSON.parse(localStorage.getItem(`nihongo-study-session:${unit.unit_number}`) || 'null');
+                        } catch {}
                         const unitItems = (bankItems || []).filter((item) => Number(item.unit_number) === Number(unit.unit_number));
                         const kana = [...new Set(unitItems
                           .filter((item) => (item.item_type || '').toUpperCase() === 'KANA')
@@ -142,8 +147,21 @@ export default function RoadmapView() {
                                 onClick={() => openUnit(unit.unit_number, 'study_deck')}
                                 className="px-3 py-1.5 rounded-lg bg-[#F0F4F8] hover:bg-[#DDE8F2] disabled:opacity-50 border border-[#D0DEEC] text-[#2B4C7E] text-xs font-semibold flex items-center gap-1.5"
                               >
-                                <BookOpen size={13} /> Study Cards
+                                <BookOpen size={13} /> {savedSession ? 'Resume Study' : 'Study Cards'}
                               </button>
+                              {savedSession && (
+                                <button
+                                  type="button"
+                                  disabled={isLocked}
+                                  onClick={() => {
+                                    localStorage.removeItem(`nihongo-study-session:${unit.unit_number}`);
+                                    openUnit(unit.unit_number, 'study_deck');
+                                  }}
+                                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F5F3EF] disabled:opacity-50 border border-[#E5E0D8] text-stone-600 text-xs font-semibold flex items-center gap-1.5"
+                                >
+                                  <RotateCcw size={13} /> Start Over
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 disabled={isLocked}

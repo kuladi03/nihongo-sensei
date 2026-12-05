@@ -13,8 +13,10 @@ import {
   CheckCircle2,
   HelpCircle,
   Headphones,
+  ChevronDown,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { getSentenceBreakdown } from '../utils/studyBreakdown';
 
 export default function WeakGymView() {
   const { dueItems, fetchDueItems, setActiveView, showToast, gradeReviewItem } = useApp();
@@ -23,19 +25,52 @@ export default function WeakGymView() {
   const [showSkipConfirm, setShowSkipConfirm] = useState(false);
   const [gradingFeedback, setGradingFeedback] = useState(null); // 'again' | 'hard' | 'good' | 'easy'
   const [studyMode, setStudyMode] = useState('standard');
+  const [selectedPreset, setSelectedPreset] = useState('full');
+  const [completedIds, setCompletedIds] = useState(() => new Set());
+  const [breakdownOpen, setBreakdownOpen] = useState(false);
+  const sessionKey = 'nihongo-weak-gym-session';
 
   useEffect(() => {
     fetchDueItems();
   }, [fetchDueItems]);
 
-  const currentItem = dueItems[currentIndex];
-  const totalItems = dueItems.length;
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(sessionKey) || 'null');
+      if (saved) {
+        setCurrentIndex(saved.currentIndex || 0);
+        setStudyMode(saved.studyMode || 'standard');
+        setSelectedPreset(saved.selectedPreset || 'full');
+        setCompletedIds(new Set(saved.completedIds || []));
+      }
+    } catch {}
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem(sessionKey, JSON.stringify({
+      currentIndex,
+      studyMode,
+      selectedPreset,
+      completedIds: Array.from(completedIds),
+      updatedAt: Date.now(),
+    }));
+  }, [currentIndex, studyMode, selectedPreset, completedIds]);
+
+  const cards = selectedPreset === 'warmup'
+    ? [...dueItems]
+        .sort((a, b) => (b.wrong_count || 0) - (a.wrong_count || 0))
+        .slice(0, 12)
+    : dueItems;
+  const currentItem = cards[currentIndex];
+  const totalItems = cards.length;
 
   const handleGrade = async (quality) => {
     if (!currentItem) return;
 
     const feedbackTypes = { 1: 'again', 3: 'hard', 4: 'good', 5: 'easy' };
     setGradingFeedback(feedbackTypes[quality] || 'good');
+    setCompletedIds(prev => new Set(prev).add(String(currentItem.id)));
+    setBreakdownOpen(false);
 
     try {
       await gradeReviewItem(currentItem.id, quality);
@@ -76,10 +111,29 @@ export default function WeakGymView() {
           setIsRevealed(true);
         }
       } else {
-        if (e.key === '1') handleGrade(1);
-        if (e.key === '2' || e.key === '3') handleGrade(3);
-        if (e.key === '4') handleGrade(4);
-        if (e.key === '5') handleGrade(5);
+        if (e.code === 'Space' || e.code === 'Enter') {
+          e.preventDefault();
+          handleGrade(4);
+        } else if (e.key === '1') {
+          e.preventDefault();
+          handleGrade(1);
+        } else if (e.key === '2' || e.key === '3') {
+          e.preventDefault();
+          handleGrade(3);
+        } else if (e.key === '4') {
+          e.preventDefault();
+          handleGrade(4);
+        } else if (e.key === '5') {
+          e.preventDefault();
+          handleGrade(5);
+        } else if (e.key === 'b' || e.key === 'B') {
+          e.preventDefault();
+          setBreakdownOpen(prev => !prev);
+        }
+      }
+      if (e.key === 'a' || e.key === 'A' || e.key === 'r' || e.key === 'R') {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent('nihongo-replay-audio'));
       }
     };
 
@@ -142,6 +196,31 @@ export default function WeakGymView() {
             animate={{ width: `${((currentIndex + 1) / totalItems) * 100}%` }}
             transition={{ type: "spring", stiffness: 300, damping: 30 }}
           />
+        </div>
+        <div className="grid grid-cols-3 gap-2 mb-3" aria-label="Weak words session preset">
+          {[
+            ['warmup', '5-Min Warmup'],
+            ['full', 'Full Review'],
+            ['listening', 'Listening Focus'],
+          ].map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => {
+                setSelectedPreset(value === 'listening' ? 'full' : value);
+                setStudyMode(value === 'listening' ? 'listening' : 'standard');
+                setCurrentIndex(0);
+                setIsRevealed(false);
+              }}
+              className={`px-2 py-2 rounded-xl border text-[11px] font-bold ${
+                (value === 'listening' ? studyMode === 'listening' : selectedPreset === value)
+                  ? 'bg-[#D94E34] border-[#D94E34] text-white'
+                  : 'bg-white border-[#E5E0D8] text-stone-600'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
         <div className="flex gap-2 mb-4 overflow-x-auto" aria-label="Weak words study mode">
           {[
@@ -232,7 +311,7 @@ export default function WeakGymView() {
                 <div className="my-6 w-full rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] p-6 space-y-3">
                   <Headphones size={26} className="mx-auto text-[#D94E34]" />
                   <div className="text-sm font-bold text-stone-800">Listen before looking</div>
-                  <AudioButton audioPath={currentItem.audio_path} size="lg" showSlowToggle={true} label="Play Audio" />
+                  <AudioButton audioPath={currentItem.audio_path} size="lg" showSlowToggle={true} label="Play Audio" autoPlay={studyMode === 'listening'} />
                   <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-[#E5E0D8] text-xs font-semibold text-stone-600">
                     Japanese script is hidden
                   </div>
@@ -367,6 +446,58 @@ export default function WeakGymView() {
                         {trapText}
                       </div>
                     </div>
+                  </div>
+                )}
+                {getSentenceBreakdown(
+                  cleanJapanese,
+                  currentItem.english || currentItem.english_meaning,
+                  currentItem.marathi || currentItem.marathi_meaning,
+                  trapText
+                ) && (
+                  <div className="w-full rounded-2xl border border-[#E5E0D8] overflow-hidden text-left">
+                    <button
+                      type="button"
+                      onClick={() => setBreakdownOpen(prev => !prev)}
+                      className="w-full px-4 py-3 bg-[#F5F3EF] flex items-center justify-between text-sm font-bold text-stone-700"
+                    >
+                      <span>Breakdown</span>
+                      <span className="flex items-center gap-1 text-[10px] font-mono opacity-70">
+                        [B] <ChevronDown size={14} className={breakdownOpen ? 'rotate-180' : ''} />
+                      </span>
+                    </button>
+                    {breakdownOpen && (
+                      <div className="p-4 space-y-3 bg-white">
+                        {(() => {
+                          const breakdown = getSentenceBreakdown(
+                            cleanJapanese,
+                            currentItem.english || currentItem.english_meaning,
+                            currentItem.marathi || currentItem.marathi_meaning,
+                            trapText
+                          );
+                          return (
+                            <>
+                              <div className="flex flex-wrap gap-2">
+                                {breakdown.chunks.map((chunk, index) => (
+                                  <div key={`${chunk.text}-${index}`} className="px-3 py-2 rounded-xl bg-[#FAF8F5] border border-[#E5E0D8]">
+                                    <div className="font-japanese font-bold text-stone-900">{chunk.text}</div>
+                                    <div className="text-xs text-stone-600 mt-1">{chunk.meaning}</div>
+                                  </div>
+                                ))}
+                              </div>
+                              <div className="text-sm p-3 rounded-xl bg-[#F0F4F8] border border-[#D0DEEC]">
+                                <span className="text-[10px] font-bold uppercase text-[#2B4C7E] mr-2">Register</span>
+                                {breakdown.register}
+                              </div>
+                              {(breakdown.marathi || breakdown.trap) && (
+                                <div className="text-sm p-3 rounded-xl bg-[#FDF2EF] border border-[#F5C6BC] text-[#7F2415] font-marathi leading-7">
+                                  मराठी: {breakdown.marathi || breakdown.trap}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()}
+                      </div>
+                    )}
                   </div>
                 )}
               </motion.div>

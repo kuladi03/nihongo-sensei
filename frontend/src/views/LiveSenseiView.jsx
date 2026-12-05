@@ -470,7 +470,6 @@ export default function LiveSenseiView() {
           vocabulary,
           grammar,
           traps,
-          requested_dialogue_turns: 3,
         }));
       }
       startMicRecording();
@@ -708,7 +707,7 @@ export default function LiveSenseiView() {
             🌸 ライブ先生 <span className="font-sans font-bold text-lg text-stone-600 block sm:inline sm:ml-2">(Live Sensei Voice Session)</span>
           </h1>
           <p className="text-stone-600 text-xs sm:text-sm max-w-lg mb-8 leading-relaxed">
-            Real-time 1-on-1 spoken Japanese conversation with Nihongo Sensei. Master spoken pronunciation, review your unlocked syllabus, and learn with Marathi & English phonetic insights.
+            A relaxed Japanese conversation at your pace. Start in English, Marathi, or Japanese; Sensei begins with short beginner-friendly phrases and adds support when useful.
           </p>
 
           {/* Feature Grid */}
@@ -732,7 +731,7 @@ export default function LiveSenseiView() {
               <div>
                 <h3 className="text-xs font-bold text-stone-900 mb-0.5">Live Whiteboard</h3>
                 <p className="text-[11px] text-stone-500 leading-snug">
-                  Sensei pushes real-time study cards with Romaji and script as you talk.
+                  Phrases appear after Sensei says them, with kana, romaji, and meaning.
                 </p>
               </div>
             </div>
@@ -1364,7 +1363,7 @@ export default function LiveSenseiView() {
                   ? isPttActive
                     ? 'Transmitting voice to Sensei...'
                     : 'Push-to-Talk active (Hold button or Space to speak)'
-                  : 'Listening... (Speak in Japanese or English)'}
+                    : 'Listening... (Japanese, English, or Marathi are welcome)'}
               </span>
             </div>
 
@@ -1420,7 +1419,7 @@ export default function LiveSenseiView() {
                 <div className="h-full flex flex-col items-center justify-center text-center py-8 text-stone-400">
                   <p className="text-sm font-semibold mb-1">Call is connected!</p>
                   <p className="text-xs max-w-xs">
-                    Say <span className="font-japanese font-bold text-stone-600">「こんにちは、先生！」</span> to start.
+                    Start in Japanese, English, or Marathi—or ask what a phrase means. Take your time.
                   </p>
                 </div>
               ) : (
@@ -1511,7 +1510,7 @@ export default function LiveSenseiView() {
                     Whiteboard is Ready
                   </p>
                   <p className="text-[11px] max-w-xs leading-relaxed text-stone-500">
-                    As Sensei teaches vocabulary, Kana, and pronunciation traps, cards will appear here in real time.
+                    Phrases appear here after Sensei introduces them aloud, with kana, romaji, meaning, and a useful note.
                   </p>
                 </div>
               ) : (
@@ -1526,11 +1525,6 @@ export default function LiveSenseiView() {
                       {/* Main Japanese Script + Romaji via JpText */}
                       <div className="text-base font-bold text-stone-900 font-japanese">
                         <JpText japanese={card.japanese} romaji={card.romaji} kana={card.kana_only || card.hiragana} />
-                        {card.kana_only && card.kana_only !== card.japanese && (
-                          <div className="text-xs font-bold text-[#4A7C59] font-japanese mt-0.5">
-                            {card.kana_only}
-                          </div>
-                        )}
                       </div>
 
                       <div className="flex items-center gap-1.5">
