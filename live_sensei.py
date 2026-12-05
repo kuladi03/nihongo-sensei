@@ -14,15 +14,18 @@ import os
 import sys
 import json
 import base64
+import binascii
 import asyncio
 import logging
 import re
 import traceback
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
 from typing import Optional, Dict, Any, List
 
 import websockets
+from pydantic import ValidationError
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
@@ -33,12 +36,18 @@ sys.path.append(str(ROOT_DIR))
 
 from agents.notion_agent import ensure_env_loaded
 from auth import decode_access_token
+from agents.teaching_controller import TeachingController, TurnEvaluation
 from db.database import (
     get_user_by_id,
     get_user_roadmap,
     get_user_bank_items,
     get_user_due_mastery_items,
+    get_unit,
+    get_user_completed_objective_ids,
+    get_user_recent_live_evaluations,
     save_live_session,
+    save_live_session_turn_evaluations,
+    update_live_vocab_mastery_from_evaluation,
     update_live_session_summary,
     get_user_recent_live_session_summaries,
     init_database,
@@ -131,7 +140,16 @@ JLPT_N5_SCENARIOS = [
 
 class SessionState:
     """Maintains per-connection conversation history, whiteboard cards, and dynamic curriculum."""
-    def __init__(self, user: Dict[str, Any], base_prompt: str, initial_items: Optional[List[str]] = None):
+    def __init__(
+        self,
+        user: Dict[str, Any],
+        base_prompt: str,
+        initial_items: Optional[List[str]] = None,
+        unit_number: int = 0,
+        unit_focus: str = "",
+        learning_objectives: Optional[List[Dict[str, Any]]] = None,
+        completed_objective_ids: Optional[List[str]] = None,
+    ):
         self.user = user
         self.base_prompt = base_prompt
         self.session_history: List[Dict[str, str]] = []  # last 15 turns: [{"role": "user"|"sensei", "text": str}]
@@ -144,6 +162,97 @@ class SessionState:
         self.user_turns: int = 0
         self.learner_level = "beginner / early N5"
         self.learner_evidence = "No learner response assessed yet."
+        self.session_id = str(uuid.uuid4())
+        self.unit_number = int(unit_number or 0)
+        self.unit_focus = unit_focus
+        self.learning_objectives = list(learning_objectives or [])
+        self.teaching_controller = TeachingController(
+            self.learning_objectives,
+            completed_objective_ids=completed_objective_ids,
+        )
+        self.teaching_controller.start()
+        self.unpaired_user_turns: List[Dict[str, str]] = []
+        self.unpaired_evaluations: List[Dict[str, Any]] = []
+        self.evaluation_records: List[Dict[str, Any]] = []
+        self.pending_retries: Dict[str, Dict[str, Any]] = {}
+        self.lesson_completed = False
+        self.lesson_completion_pending = False
+        self.audio_turn_in_progress = False
+
+    def update_lesson_context(
+        self,
+        unit_number: int,
+        unit_focus: str,
+        learning_objectives: List[Dict[str, Any]],
+        completed_objective_ids: List[str],
+    ) -> None:
+        self.unit_number = int(unit_number)
+        self.unit_focus = unit_focus
+        self.learning_objectives = list(learning_objectives or [])
+        self.teaching_controller = TeachingController(
+            self.learning_objectives,
+            completed_objective_ids=completed_objective_ids,
+        )
+        self.teaching_controller.start()
+
+    def finalize_user_turn(self, text: str) -> Optional[Dict[str, str]]:
+        clean_text = text.strip()
+        if not clean_text:
+            return None
+        self.add_transcript("user", clean_text)
+        turn = {"turn_id": str(uuid.uuid4()), "text": clean_text}
+        self.unpaired_user_turns.append(turn)
+        return turn
+
+    def queue_turn_evaluation(self, evaluation: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if not self.unpaired_user_turns and self.unpaired_evaluations:
+            raise ValueError("An evaluation is already queued for the in-progress learner turn.")
+        self.unpaired_evaluations.append(evaluation)
+        return self.pair_turn_evaluations()
+
+    def pair_turn_evaluations(self) -> List[Dict[str, Any]]:
+        paired = []
+        while self.unpaired_user_turns and self.unpaired_evaluations:
+            turn = self.unpaired_user_turns.pop(0)
+            raw_evaluation = self.unpaired_evaluations.pop(0)
+            validated_evaluation = TurnEvaluation.model_validate(raw_evaluation)
+            active_objective = self.teaching_controller.snapshot().get("current_objective") or {}
+            result = self.teaching_controller.record_evaluation(
+                turn_id=turn["turn_id"],
+                evaluation=validated_evaluation,
+            )
+            if result.get("duplicate"):
+                continue
+            snapshot = result["snapshot"]
+            state = snapshot["state"]
+            if result["objective_completed"]:
+                retry_outcome = "objective_completed"
+            elif state == "RETRY":
+                retry_outcome = "retry_requested"
+            else:
+                retry_outcome = "deferred"
+            record = {
+                **result,
+                "objective_title": active_objective.get("title", result["objective_id"]),
+                "unit_number": self.unit_number,
+                "learner_expression": turn["text"],
+                "retry_outcome": retry_outcome,
+                "objective_completed": result["objective_completed"],
+            }
+            if validated_evaluation.verdict == "correct":
+                previous_retry = self.pending_retries.pop(result["objective_id"], None)
+                if previous_retry:
+                    previous_retry["retry_outcome"] = "retry_succeeded"
+                    previous_retry["correction_successful"] = True
+            if retry_outcome == "retry_requested":
+                record["correction_successful"] = False
+                self.pending_retries[result["objective_id"]] = record
+            self.evaluation_records.append(record)
+            paired.append(record)
+        return paired
+
+    def teaching_snapshot(self) -> Dict[str, Any]:
+        return self.teaching_controller.snapshot()
 
     def add_transcript(self, role: str, text: str):
         t = text.strip()
@@ -259,9 +368,6 @@ class SessionState:
 
     def build_system_instruction(self) -> str:
         """Appends CONVERSATION SO FAR block on failover reconnects."""
-        if not self.session_history and not self.whiteboard_cards:
-            return self.base_prompt
-
         turns_lines = []
         for turn in self.session_history[-10:]:
             turns_lines.append(f"- {turn['role'].capitalize()}: {turn['text']}")
@@ -271,6 +377,26 @@ class SessionState:
         for c in self.whiteboard_cards[-8:]:
             cards_lines.append(f"- {c.get('japanese')} ({c.get('romaji')}: {c.get('english')})")
         cards_str = "\n".join(cards_lines) if cards_lines else "None yet"
+
+        teaching = self.teaching_snapshot()
+        objective = teaching.get("current_objective") or {}
+        objective_context = (
+            f"Current objective: {objective.get('title')} — {objective.get('description')}\n"
+            f"Target vocabulary: {', '.join(objective.get('target_vocabulary') or [])}\n"
+            f"Target grammar: {', '.join(objective.get('target_grammar') or [])}\n"
+            f"Expected ability: {objective.get('expected_learner_ability')}"
+            if objective else "No structured objective is available for this legacy unit; continue conversational practice without claiming objective progress."
+        )
+        state_block = f"""
+CURRENT TEACHING CONTROLLER STATE:
+- Unit: {self.unit_focus or 'Conversational practice'} (unit {self.unit_number or 'not set'})
+- State: {teaching['state']}
+- Objective progress: {teaching['completed_count']} / {teaching['total_count']}
+- {objective_context}
+Only the backend controller can mark an objective or lesson complete. Session end, goodbye, or a fluent-sounding reply is not completion.
+"""
+        if not self.session_history and not self.whiteboard_cards:
+            return f"{self.base_prompt.strip()}\n\n{state_block.strip()}"
 
         handoff_block = f"""
 ============================================================
@@ -283,6 +409,8 @@ Evidence: {self.learner_evidence}
 
 Whiteboard cards already presented on screen:
 {cards_str}
+
+{state_block.strip()}
 
 CRITICAL HANDOFF INSTRUCTION:
 You are continuing this ongoing lesson after a seamless technical model switch.
@@ -305,6 +433,10 @@ async def generate_session_recap_async(
     session_id: int,
     transcript: List[Dict[str, str]],
     whiteboard_cards: List[Dict[str, str]],
+    evaluations: List[Dict[str, Any]],
+    learning_objectives: List[Dict[str, Any]],
+    completed_objective_ids: List[str],
+    lesson_completed: bool,
     user_name: str,
     unit_focus: str,
     api_key: str,
@@ -318,25 +450,45 @@ async def generate_session_recap_async(
         dialogue_str = "\n".join(dialogue_lines)
 
         cards_str = ", ".join([f"{c.get('japanese')} ({c.get('romaji')}: {c.get('english')})" for c in whiteboard_cards]) if whiteboard_cards else "None"
+        evaluations_str = json.dumps(evaluations, ensure_ascii=False)
 
         prompt = f"""You are analyzing a 1-on-1 spoken Japanese lesson between Nihongo Sensei and student {user_name}.
 Unit Focus: {unit_focus}
+Lesson completed by controller: {lesson_completed}
 
 Whiteboard Cards displayed:
 {cards_str}
 
+Validated turn evaluations:
+{evaluations_str}
+
+Unit objectives:
+{json.dumps(learning_objectives, ensure_ascii=False)}
+Completed objective IDs:
+{json.dumps(completed_objective_ids, ensure_ascii=False)}
+
 Conversation Transcript:
 {dialogue_str}
 
-Please generate a concise JSON recap summarizing what was practiced.
+Generate a concise, evidence-based JSON recap. Distinguish objective completion from a session that simply ended.
 CRITICAL INSTRUCTION: Explicitly IGNORE any off-topic ambient noise, accidental chatter, or non-Japanese noise. Focus strictly on the Japanese language teaching and student practice.
+Do not claim pronunciation was accurate based on transcription. Mention pronunciation only as not formally assessed unless the validated evaluations contain reliable audio evidence.
 
 Return a JSON object with this exact schema:
 {{
   "topics_covered": ["string: 2 to 4 concise topic bullets (e.g., 'Self-introductions & greetings', 'Pronunciation of wa particle')"],
   "new_phrases": ["string: 2 to 6 key Japanese phrases practiced with English meaning, e.g., 'はじめまして (Nice to meet you)']"],
-  "pronunciation_notes": "string: 1 to 2 encouraging, constructive sentences on pronunciation, pitch, or Marathi phonetic comparisons",
-  "next_focus": "string: 1 clear actionable sentence recommending what to practice in the next session"
+  "concepts_learned": ["string"],
+  "vocabulary_introduced": ["string"],
+  "grammar_practiced": ["string"],
+  "mistakes_identified": ["string"],
+  "mistakes_corrected": ["string"],
+  "concepts_for_revision": ["string"],
+  "objectives_achieved": ["string"],
+  "recommended_revision_exercises": ["string"],
+  "pronunciation_notes": "string: constructive note without unsupported accuracy claims",
+  "next_focus": "string: one actionable recommendation",
+  "lesson_completed": {json.dumps(lesson_completed)}
 }}
 """
         client = genai.Client(api_key=api_key)
@@ -368,11 +520,46 @@ Return a JSON object with this exact schema:
             return
 
         summary_data = json.loads(response_text)
+        objective_titles = {
+            objective.get("objective_id"): objective.get("title", objective.get("objective_id"))
+            for objective in learning_objectives
+        }
+        achieved_objectives = list(dict.fromkeys(
+            record.get("objective_title") or objective_titles.get(record.get("objective_id"), record.get("objective_id"))
+            for record in evaluations
+            if record.get("objective_completed")
+        ))
+        identified_mistakes = [
+            f"{record.get('learner_expression', '')}"
+            + (f" → {record.get('evaluation', {}).get('corrected_expression')}" if record.get("evaluation", {}).get("corrected_expression") else "")
+            + (f" ({record.get('evaluation', {}).get('explanation')})" if record.get("evaluation", {}).get("explanation") else "")
+            for record in evaluations
+            if record.get("evaluation", {}).get("verdict") != "correct"
+        ]
+        corrected_mistakes = [
+            f"{record.get('learner_expression', '')} → {record.get('evaluation', {}).get('corrected_expression')}"
+            for record in evaluations
+            if record.get("correction_successful") and record.get("evaluation", {}).get("corrected_expression")
+        ]
+        revision_objectives = [
+            objective.get("title", objective.get("objective_id"))
+            for objective in learning_objectives
+            if objective.get("objective_id") not in set(completed_objective_ids)
+        ]
         clean_summary = {
             "topics_covered": summary_data.get("topics_covered", [unit_focus]),
             "new_phrases": summary_data.get("new_phrases", []),
-            "pronunciation_notes": summary_data.get("pronunciation_notes", "Great practice session! Keep refining pronunciation and pitch."),
-            "next_focus": summary_data.get("next_focus", "Continue practicing daily conversational exchanges and numbers.")
+            "concepts_learned": summary_data.get("concepts_learned", []),
+            "vocabulary_introduced": summary_data.get("vocabulary_introduced", []),
+            "grammar_practiced": summary_data.get("grammar_practiced", []),
+            "mistakes_identified": identified_mistakes,
+            "mistakes_corrected": corrected_mistakes,
+            "concepts_for_revision": revision_objectives,
+            "objectives_achieved": achieved_objectives,
+            "recommended_revision_exercises": summary_data.get("recommended_revision_exercises", []),
+            "pronunciation_notes": summary_data.get("pronunciation_notes", "Pronunciation was not formally scored in this session."),
+            "next_focus": summary_data.get("next_focus", "Review the expressions practiced in this session."),
+            "lesson_completed": bool(lesson_completed),
         }
         update_live_session_summary(session_id, json.dumps(clean_summary, ensure_ascii=False))
         logger.info("✅ Live session %d AI recap saved successfully!", session_id)
@@ -381,7 +568,7 @@ Return a JSON object with this exact schema:
         traceback.print_exc()
 
 
-def build_ordered_lesson_plan(user_id: int) -> tuple[str, str, list[str]]:
+def build_ordered_lesson_plan(user_id: int) -> tuple[str, str, list[str], int]:
     """
     Builds an internal, private 8-item Lesson Queue for the session:
     Items 1–2: Quick review of 2 items from previous sessions/units or due items.
@@ -446,10 +633,10 @@ def build_ordered_lesson_plan(user_id: int) -> tuple[str, str, list[str]]:
             for item in new_items
         ],
     ]
-    return "\n".join(queue_lines), target_unit_title, initial_items
+    return "\n".join(queue_lines), target_unit_title, initial_items, target_unit_num
 
 
-def build_user_curriculum_prompt(user_id: int) -> tuple[str, str, list[str]]:
+def build_user_curriculum_prompt(user_id: int) -> tuple[str, str, list[str], int, list[Dict[str, Any]], list[str]]:
     """Pulls user unlocked units, learned kana, vocab, past session memory, and lesson queue."""
     user = get_user_by_id(user_id)
     name = user.get("name", "Student") if user else "Student"
@@ -467,7 +654,42 @@ def build_user_curriculum_prompt(user_id: int) -> tuple[str, str, list[str]]:
     unlocked_units_str = ", ".join(unlocked_titles) if unlocked_titles else "Unit 01"
 
     # 1. Lesson Queue
-    lesson_queue_str, target_unit_title, initial_items = build_ordered_lesson_plan(user_id)
+    lesson_queue_str, target_unit_title, initial_items, target_unit_num = build_ordered_lesson_plan(user_id)
+    unit_record = get_unit(target_unit_num)
+    unit_data = (unit_record or {}).get("lesson_data", {})
+    learning_objectives = unit_data.get("learning_objectives") or []
+    completed_objective_ids = get_user_completed_objective_ids(user_id, target_unit_num)
+    recent_evaluations = get_user_recent_live_evaluations(user_id, limit=8)
+    objective_lines = [
+        f"- {objective.get('objective_id')}: {objective.get('title')} — {objective.get('description')}; "
+        f"vocabulary: {', '.join(objective.get('target_vocabulary') or [])}; "
+        f"grammar: {', '.join(objective.get('target_grammar') or [])}; "
+        f"completion criteria: {'; '.join(objective.get('completion_criteria') or [])}"
+        for objective in learning_objectives
+    ]
+    objective_context = "\n".join(objective_lines) if objective_lines else "No structured objectives exist for this unit; use a conversational approach and do not claim objective completion."
+    teaching_decisions_prompt = (
+        "STRUCTURED TEACHING DECISIONS:\n"
+        "- The backend supplies one active objective at a time. Teach toward it naturally; do not dump the objective list or force a quiz.\n"
+        "- After a completed learner answer that meaningfully attempts the active objective, call submit_turn_evaluation exactly once with the learner's verdict, one useful mistake category if needed, a reusable correction, and a concise explanation.\n"
+        "- Use mistake_category \"none\" when no correction is needed.\n"
+        "- Accept semantically and grammatically valid alternative expressions; do not require one exact memorized answer.\n"
+        "- Do not evaluate transcript deltas, ambient sound, or a turn that has not completed. Do not invent a mistake or claim pronunciation accuracy from transcription alone.\n"
+        "- Set objective_completed only when the learner has independently met the observable completion criteria. A corrected retry may count if they demonstrate the concept.\n"
+        "- Correct the most useful issue only, avoid endless retries, and let the learner move forward after at most two retries.\n"
+        "- If all objectives are achieved, give a short lesson review. Call complete_lesson only after that review; a goodbye or session end is not lesson completion."
+        if learning_objectives else
+        "This legacy unit has no structured learning objectives. Continue conversational teaching; do not call objective evaluation or lesson completion tools."
+    )
+    mistake_lines = [
+        f"- {item.get('mistake_category') or item.get('verdict')}: "
+        f"{item.get('learner_expression') or '(no expression)'}"
+        + (f" → {item.get('corrected_expression')}" if item.get("corrected_expression") else "")
+        + (f" ({item.get('explanation')})" if item.get("explanation") else "")
+        for item in recent_evaluations
+        if item.get("verdict") != "correct"
+    ]
+    learner_mistake_context = "\n".join(mistake_lines) if mistake_lines else "No recent structured mistakes are recorded."
 
     # 2. Cross-Session Memory
     recent_summaries = get_user_recent_live_session_summaries(user_id, limit=3)
@@ -510,10 +732,19 @@ STUDENT PROGRESS PROFILE:
 OPTIONAL PRIVATE SYLLABUS REFERENCE (NOT A CHECKLIST):
 {lesson_queue_str}
 
+CURRENT UNIT LEARNING OBJECTIVES (BACKEND-OWNED):
+{objective_context}
+
+RECENT LEARNER MISTAKES TO PERSONALIZE GENTLY:
+{learner_mistake_context}
+
+{teaching_decisions_prompt}
+
 BEGINNER-FRIENDLY FIRST TURN:
 - Start with a brief, warm greeting, one simple Japanese sentence, and its short English meaning. For example: "こんにちは！今日はゆっくり話しましょう。 (Hello! Let's take it slowly today.)"
+- If an active objective exists, introduce one short phrase that directly supports it and briefly explain the meaning; do not read the objective list or turn the introduction into a quiz.
 - Do not read the syllabus, list vocabulary, introduce a full scenario, or speak a long Japanese sentence on the first turn.
-- Let the learner choose how to begin. They may answer in English, Marathi, Japanese, a single word, or ask a question.
+- The learner may answer in English, Marathi, Japanese, a single word, or ask a question. Offer a gentle optional next step without repeatedly asking what they want to learn.
 
 ADAPT TO THE LEARNER'S ACTUAL REPLIES:
 - Reassess proficiency from each real voice or typed reply: language used, length, comprehensibility, grammar, and politeness. Do not judge from silence, accent, or one mistake.
@@ -543,7 +774,7 @@ WHITEBOARD AND LANGUAGE:
 - Do not repeat the phrase just because you called the whiteboard tool.
 - Use get_next_lesson_batch only if the learner asks to continue exploring or the current topic naturally calls for a related example. The returned items are optional reference, not a required queue.
 """
-    return prompt, target_unit_title, initial_items
+    return prompt, target_unit_title, initial_items, target_unit_num, learning_objectives, completed_objective_ids
 
 
 def push_whiteboard_card(japanese: str, romaji: str, english: str, tip: str = "", kana_only: str = "") -> str:
@@ -555,6 +786,22 @@ def push_whiteboard_card(japanese: str, romaji: str, english: str, tip: str = ""
 def get_next_lesson_batch() -> str:
     """Call silently in the background when the current batch of items is practiced to receive the next 5 fresh words or a conversational roleplay scenario."""
     return "Next lesson batch requested."
+
+def submit_turn_evaluation(
+    verdict: str,
+    mistake_category: str,
+    corrected_expression: str,
+    explanation: str,
+    retry_recommended: bool,
+    objective_completed: bool,
+) -> str:
+    """Record an evaluation for the latest completed learner turn against the active objective.
+    Never score pronunciation from transcript text alone. The server validates this decision."""
+    return "Evaluation queued for backend validation."
+
+def complete_lesson() -> str:
+    """Request lesson completion after reviewing all objectives. The backend accepts only if every objective is complete."""
+    return "Lesson completion request received for backend validation."
 
 
 class FastAPIWebSocketAdapter:
@@ -633,10 +880,24 @@ async def handle_live_session(websocket):
     logger.info("Authenticated student: %s (ID: %s, Role: %s)", user["name"], user["id"], user["role"])
 
     # 2. Initialize Session State with user curriculum scoping
-    curriculum_prompt, unit_focus, initial_items = build_user_curriculum_prompt(user["id"])
-    state = SessionState(user=user, base_prompt=curriculum_prompt, initial_items=initial_items)
+    (
+        curriculum_prompt,
+        unit_focus,
+        initial_items,
+        unit_number,
+        learning_objectives,
+        completed_objective_ids,
+    ) = build_user_curriculum_prompt(user["id"])
+    state = SessionState(
+        user=user,
+        base_prompt=curriculum_prompt,
+        initial_items=initial_items,
+        unit_number=unit_number,
+        unit_focus=unit_focus,
+        learning_objectives=learning_objectives,
+        completed_objective_ids=completed_objective_ids,
+    )
     session_start_time = asyncio.get_event_loop().time()
-    user_turns_count = [0]
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -652,6 +913,81 @@ async def handle_live_session(websocket):
         http_options=types.HttpOptions(api_version="v1alpha")
     )
 
+    async def send_lesson_state(event_type: str = "lesson_state"):
+        await websocket.send(json.dumps({
+            "type": event_type,
+            "session_id": state.session_id,
+            "unit_number": state.unit_number,
+            "unit_focus": state.unit_focus,
+            "lesson_state": state.teaching_snapshot(),
+            "lesson_completed": state.lesson_completed,
+        }, ensure_ascii=False))
+
+    async def publish_evaluation(record: Dict[str, Any]):
+        evaluation = record["evaluation"]
+        asyncio.create_task(sync_live_vocab_mastery(record))
+        event = {
+            "type": "evaluation",
+            "session_id": state.session_id,
+            "turn_id": record["turn_id"],
+            "objective_id": record["objective_id"],
+            "learner_expression": record["learner_expression"],
+            "verdict": evaluation["verdict"],
+            "mistake_category": evaluation.get("mistake_category"),
+            "corrected_expression": evaluation.get("corrected_expression") or "",
+            "explanation": evaluation.get("explanation") or "",
+            "retry_outcome": record["retry_outcome"],
+            "objective_completed": record["objective_completed"],
+        }
+        await websocket.send(json.dumps(event, ensure_ascii=False))
+        if evaluation["verdict"] != "correct":
+            await websocket.send(json.dumps({
+                **event,
+                "type": "correction",
+                "retry_recommended": bool(evaluation.get("retry_recommended")),
+            }, ensure_ascii=False))
+        if record["objective_completed"]:
+            await websocket.send(json.dumps({
+                "type": "objective_progress",
+                "session_id": state.session_id,
+                "objective_id": record["objective_id"],
+                "lesson_state": record["snapshot"],
+            }, ensure_ascii=False))
+        await send_lesson_state()
+
+    async def sync_live_vocab_mastery(record: Dict[str, Any]):
+        evaluation = record["evaluation"]
+        try:
+            updated_count = await asyncio.to_thread(
+                update_live_vocab_mastery_from_evaluation,
+                user["id"],
+                record["unit_number"],
+                record["learner_expression"],
+                evaluation["verdict"],
+                evaluation.get("mistake_category"),
+            )
+            if updated_count:
+                logger.info(
+                    "Updated SM-2 for %d exact vocabulary match(es) in unit %d",
+                    updated_count,
+                    record["unit_number"],
+                )
+        except Exception:
+            logger.exception("Failed to sync exact live vocabulary evaluation to SM-2.")
+            if state.session_active:
+                try:
+                    await websocket.send(json.dumps({
+                        "type": "progress_sync_error",
+                        "session_id": state.session_id,
+                        "message": "Live feedback was saved, but vocabulary review progress could not be synced.",
+                    }))
+                except Exception as notify_err:
+                    logger.warning("Could not notify the client about SM-2 sync failure: %s", notify_err)
+
+    async def publish_ready_evaluations(records: List[Dict[str, Any]]):
+        for record in records:
+            await publish_evaluation(record)
+
     # 3. Model Waterfall Connection Loop (Seamless Mid-Call Handoff)
     try:
         while state.session_active and state.current_model_idx < len(LIVE_MODEL_WATERFALL):
@@ -665,7 +1001,11 @@ async def handle_live_session(websocket):
                 "type": "model_switched" if state.current_model_idx > 0 else "session_ready",
                 "model": display_model,
                 "raw_model": active_model,
-                "user": {"name": user["name"], "xp": user.get("xp", 0)}
+                "user": {"name": user["name"], "xp": user.get("xp", 0)},
+                "session_id": state.session_id,
+                "unit_number": state.unit_number,
+                "unit_focus": state.unit_focus,
+                "lesson_state": state.teaching_snapshot(),
             }))
 
             # Configure Live Session with Context Window Compression & Transcriptions
@@ -676,7 +1016,7 @@ async def handle_live_session(websocket):
                 ),
                 output_audio_transcription=types.AudioTranscriptionConfig(),
                 input_audio_transcription=types.AudioTranscriptionConfig(),
-                tools=[push_whiteboard_card, get_next_lesson_batch],
+                tools=[push_whiteboard_card, get_next_lesson_batch, submit_turn_evaluation, complete_lesson],
                 system_instruction=state.build_system_instruction()
             )
 
@@ -692,30 +1032,133 @@ async def handle_live_session(websocket):
                                     break
                                 try:
                                     msg = json.loads(raw_msg)
-                                except Exception:
+                                except (json.JSONDecodeError, TypeError):
+                                    await websocket.send(json.dumps({
+                                        "type": "error",
+                                        "message": "Invalid WebSocket event JSON."
+                                    }))
                                     continue
 
+                                if not isinstance(msg, dict):
+                                    await websocket.send(json.dumps({
+                                        "type": "error",
+                                        "message": "WebSocket events must be JSON objects."
+                                    }))
+                                    continue
                                 msg_type = msg.get("type")
                                 if msg_type == "audio":
                                     # Incoming PCM16 16kHz audio chunk from browser
                                     pcm_b64 = msg.get("data", "")
+                                    if not isinstance(pcm_b64, str) or len(pcm_b64) > 131072:
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": "Audio event data is invalid or too large."
+                                        }))
+                                        continue
                                     if pcm_b64:
-                                        pcm_bytes = base64.b64decode(pcm_b64)
+                                        try:
+                                            pcm_bytes = base64.b64decode(pcm_b64, validate=True)
+                                        except (binascii.Error, ValueError):
+                                            await websocket.send(json.dumps({
+                                                "type": "error",
+                                                "message": "Audio event contains invalid base64 data."
+                                            }))
+                                            continue
+                                        state.audio_turn_in_progress = True
                                         await live_session.send_realtime_input(
                                             audio=types.Blob(data=pcm_bytes, mime_type="audio/pcm;rate=16000")
                                         )
                                 elif msg_type == "chapter_context":
-                                    unit_number = msg.get("unit_number")
-                                    unit_title = msg.get("unit_title") or (
-                                        f"Unit {unit_number:02d}" if unit_number else "Current Chapter"
+                                    try:
+                                        selected_unit_number = int(msg.get("unit_number"))
+                                    except (TypeError, ValueError):
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": "Chapter context requires a valid unit number."
+                                        }))
+                                        continue
+
+                                    selected_unit = await asyncio.to_thread(get_unit, selected_unit_number)
+                                    if not selected_unit:
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": "The selected chapter could not be loaded."
+                                        }))
+                                        continue
+                                    if (
+                                        selected_unit_number != state.unit_number
+                                        and (state.user_turns or state.audio_turn_in_progress)
+                                    ):
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": "Start a new Live Sensei session to change chapters after practice has begun."
+                                        }))
+                                        continue
+                                    roadmap = await asyncio.to_thread(get_user_roadmap, user["id"])
+                                    roadmap_entry = next(
+                                        (unit for unit in roadmap if int(unit.get("unit_number", -1)) == selected_unit_number),
+                                        None,
                                     )
-                                    focus_summary = msg.get("focus_summary") or ""
-                                    vocabulary = msg.get("vocabulary") or []
-                                    grammar = msg.get("grammar") or []
-                                    traps = msg.get("traps") or []
+                                    if not roadmap_entry or roadmap_entry.get("is_locked", False):
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": "That chapter is not available in your curriculum."
+                                        }))
+                                        continue
+
+                                    selected_data = selected_unit.get("lesson_data") or {}
+                                    unit_title = selected_unit.get("title") or f"Unit {selected_unit_number:02d}"
+                                    focus_summary = selected_data.get("focus_summary") or ""
+                                    selected_cards = selected_data.get("study_cards") or []
+                                    vocabulary = [
+                                        f"{card.get('japanese') or card.get('kana_only', '')}"
+                                        f" ({card.get('romaji', '')}) = {card.get('english', '')}"
+                                        for card in selected_cards[:12]
+                                    ]
+                                    grammar = [
+                                        f"{card.get('japanese') or card.get('kana_only', '')}: {card.get('english', '')}"
+                                        for card in selected_cards
+                                        if str(card.get("item_type", "")).upper() in {"GRAMMAR", "PHRASE"}
+                                    ][:12]
+                                    traps = [
+                                        str(card.get("pronunciation_tip") or "")
+                                        for card in selected_cards
+                                        if card.get("pronunciation_tip")
+                                    ][:12]
+                                    selected_objectives = selected_data.get("learning_objectives") or []
+                                    selected_objective_lines = [
+                                        f"- {objective.get('objective_id')}: {objective.get('title')} — {objective.get('description')}; "
+                                        f"vocabulary: {', '.join(objective.get('target_vocabulary') or [])}; "
+                                        f"grammar: {', '.join(objective.get('target_grammar') or [])}; "
+                                        f"criteria: {'; '.join(objective.get('completion_criteria') or [])}"
+                                        for objective in selected_objectives
+                                    ]
+                                    selected_completed_ids = await asyncio.to_thread(
+                                        get_user_completed_objective_ids,
+                                        user["id"],
+                                        selected_unit_number,
+                                    )
+                                    try:
+                                        state.update_lesson_context(
+                                            selected_unit_number,
+                                            unit_title,
+                                            selected_objectives,
+                                            selected_completed_ids,
+                                        )
+                                    except ValueError as context_err:
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": f"Chapter objectives could not be loaded: {context_err}"
+                                        }))
+                                        continue
                                     context_block = "\n".join([
                                         f"FOCUSED CHAPTER: {unit_title}",
+                                        "AUTHORITATIVE OVERRIDE: This chapter and its objective state replace the default unit focus elsewhere in the context.",
                                         f"CHAPTER SUMMARY: {focus_summary}",
+                                        "UNIT OBJECTIVES:",
+                                        *(selected_objective_lines or ["- No structured objectives are defined for this legacy chapter."]),
+                                        "CURRENT OBJECTIVE STATE:",
+                                        json.dumps(state.teaching_snapshot(), ensure_ascii=False),
                                         "EXACT VOCABULARY:",
                                         *[f"- {item}" for item in vocabulary],
                                         "GRAMMAR/PATTERN FOCUS:",
@@ -724,9 +1167,12 @@ async def handle_live_session(websocket):
                                         *[f"- {item}" for item in traps],
                                         "This is the learner's chosen chapter focus, not a required quiz. Use only one relevant phrase at a time, "
                                         "pair it with a short English or Marathi gloss, and follow the learner's pace. "
-                                        "A short mini-dialogue is optional; do not force answers or end every turn with a question.",
+                                        "A short mini-dialogue is optional; do not force answers or end every turn with a question. "
+                                        "If objective metadata is present, evaluate only completed learner turns and call the structured evaluation tool once. "
+                                        "If no objectives are present, do not claim objective completion or call the evaluation tools.",
                                     ])
                                     state.base_prompt = f"{state.base_prompt.strip()}\n\n{context_block}"
+                                    await send_lesson_state()
                                     await live_session.send_client_content(
                                         turns=[types.Content(
                                             role="user",
@@ -743,10 +1189,24 @@ async def handle_live_session(websocket):
                                     )
                                 elif msg_type == "text":
                                     # Fallback typed text message from user
-                                    text = (msg.get("text") or "").strip()
+                                    text_value = msg.get("text")
+                                    if not isinstance(text_value, str) or len(text_value) > 2000:
+                                        await websocket.send(json.dumps({
+                                            "type": "error",
+                                            "message": "Typed message must be text no longer than 2,000 characters."
+                                        }))
+                                        continue
+                                    text = text_value.strip()
                                     if text:
-                                        user_turns_count[0] += 1
-                                        state.add_transcript("user", text)
+                                        turn = state.finalize_user_turn(text)
+                                        if turn:
+                                            await websocket.send(json.dumps({
+                                                "type": "turn_completed",
+                                                "session_id": state.session_id,
+                                                **turn,
+                                            }, ensure_ascii=False))
+                                            await publish_ready_evaluations(state.pair_turn_evaluations())
+                                            await send_lesson_state()
                                         await live_session.send_client_content(
                                             turns=[types.Content(role="user", parts=[types.Part.from_text(text=text)])],
                                             turn_complete=True
@@ -770,6 +1230,11 @@ async def handle_live_session(websocket):
                                 elif msg_type == "end_call":
                                     state.session_active = False
                                     break
+                                else:
+                                    await websocket.send(json.dumps({
+                                        "type": "error",
+                                        "message": f"Unsupported WebSocket event type: {msg_type!r}."
+                                    }))
                         except (websockets.ConnectionClosed, asyncio.CancelledError):
                             state.session_active = False
                         except Exception as ex:
@@ -790,6 +1255,7 @@ async def handle_live_session(websocket):
                                 turn_audio_chunks = 0
                                 turn_sensei_deltas = []
                                 turn_user_deltas = []
+                                full_sensei = ""
                                 async for response in live_session.receive():
                                     if not state.session_active:
                                         break
@@ -821,6 +1287,51 @@ async def handle_live_session(websocket):
                                                         }
                                                     )
                                                     responses.append(tool_resp)
+                                                elif fc.name == "submit_turn_evaluation":
+                                                    args = dict(fc.args or {})
+                                                    if str(args.get("mistake_category") or "").lower() in {"", "none"}:
+                                                        args["mistake_category"] = None
+                                                    try:
+                                                        validated = TurnEvaluation.model_validate(args)
+                                                        if not state.unpaired_user_turns and not state.audio_turn_in_progress:
+                                                            raise ValueError("No completed or in-progress learner turn is available.")
+                                                        records = state.queue_turn_evaluation(validated.model_dump())
+                                                        await publish_ready_evaluations(records)
+                                                        response_text = (
+                                                            "Evaluation accepted and linked to the completed learner turn."
+                                                            if records else
+                                                            "Evaluation validated and queued until the completed learner transcript is available."
+                                                        )
+                                                    except (ValidationError, ValueError) as evaluation_err:
+                                                        response_text = f"Evaluation rejected: {evaluation_err}"
+                                                        await websocket.send(json.dumps({
+                                                            "type": "evaluation_error",
+                                                            "session_id": state.session_id,
+                                                            "message": "Sensei's evaluation could not be validated. No progress was recorded.",
+                                                        }))
+                                                    responses.append(types.FunctionResponse(
+                                                        name=fc.name,
+                                                        id=fc.id,
+                                                        response={"result": response_text},
+                                                    ))
+                                                elif fc.name == "complete_lesson":
+                                                    try:
+                                                        if not state.teaching_controller.snapshot()["can_complete_lesson"]:
+                                                            raise ValueError("Every objective must be complete before the lesson review.")
+                                                        state.lesson_completion_pending = True
+                                                        response_text = "Completion is pending until you deliver the lesson review."
+                                                    except ValueError as completion_err:
+                                                        await websocket.send(json.dumps({
+                                                            "type": "lesson_completion_rejected",
+                                                            "session_id": state.session_id,
+                                                            "message": str(completion_err),
+                                                        }))
+                                                        response_text = f"Lesson completion rejected: {completion_err}"
+                                                    responses.append(types.FunctionResponse(
+                                                        name=fc.name,
+                                                        id=fc.id,
+                                                        response={"result": response_text},
+                                                    ))
                                                 elif fc.name == "get_next_lesson_batch":
                                                     batch_info = state.get_next_batch()
                                                     print(f"📚 [NEXT_BATCH] Loaded {len(batch_info.get('items', []))} fresh items (source: {batch_info.get('source')})")
@@ -859,10 +1370,20 @@ async def handle_live_session(websocket):
                                                     if sc.input_transcription.finished:
                                                         full_user = " ".join(turn_user_deltas).strip()
                                                         if full_user:
-                                                            user_turns_count[0] += 1
-                                                            state.add_transcript("user", full_user)
+                                                            completed_turn = state.finalize_user_turn(full_user)
+                                                            if completed_turn:
+                                                                await websocket.send(json.dumps({
+                                                                    "type": "turn_completed",
+                                                                    "session_id": state.session_id,
+                                                                    **completed_turn,
+                                                                }, ensure_ascii=False))
+                                                                await publish_ready_evaluations(
+                                                                    state.pair_turn_evaluations()
+                                                                )
+                                                                await send_lesson_state()
                                                             print(f"🗣️ [USER_TRANSCRIPT] {full_user}")
                                                         turn_user_deltas = []
+                                                        state.audio_turn_in_progress = False
 
                                             # Forward Sensei Speech Audio Chunks (24 kHz PCM)
                                             if sc.model_turn:
@@ -914,13 +1435,22 @@ async def handle_live_session(websocket):
 
                                                 if turn_user_deltas:
                                                     full_user = " ".join(turn_user_deltas).strip()
-                                                    state.add_transcript("user", full_user)
+                                                    if full_user:
+                                                        state.add_transcript("user", full_user)
                                                     turn_user_deltas = []
+                                                    state.audio_turn_in_progress = False
+
+                                                if state.lesson_completion_pending and full_sensei:
+                                                    state.teaching_controller.complete_lesson()
+                                                    state.lesson_completed = True
+                                                    state.lesson_completion_pending = False
+                                                    await send_lesson_state("lesson_completed")
 
                                                 turn_audio_chunks = 0
 
                                             if sc.interrupted:
                                                 print("⚡ [INTERRUPT] Model turn interrupted by student.")
+                                                state.lesson_completion_pending = False
                                                 if turn_sensei_deltas:
                                                     full_sensei = " ".join(turn_sensei_deltas).strip()
                                                     if full_sensei:
@@ -987,7 +1517,11 @@ async def handle_live_session(websocket):
                         "type": "model_switched",
                         "model": next_display,
                         "raw_model": next_model,
-                        "reason": "rate_limit_failover"
+                        "reason": "rate_limit_failover",
+                        "session_id": state.session_id,
+                        "unit_number": state.unit_number,
+                        "unit_focus": state.unit_focus,
+                        "lesson_state": state.teaching_snapshot(),
                     }))
                     await asyncio.sleep(0.5)
                 else:
@@ -1008,23 +1542,34 @@ async def handle_live_session(websocket):
             try:
                 saved_session_id = save_live_session(
                     user_id=user["id"],
-                    unit_focus=unit_focus,
+                    unit_focus=state.unit_focus,
                     duration_seconds=duration_seconds,
+                    lesson_completed=state.lesson_completed,
                     summary_json=None,
                     transcript_json=json.dumps(state.session_history, ensure_ascii=False),
                     whiteboard_json=json.dumps(state.whiteboard_cards, ensure_ascii=False),
                 )
+                saved_evaluations = save_live_session_turn_evaluations(
+                    session_id=saved_session_id,
+                    user_id=user["id"],
+                    unit_number=state.unit_number,
+                    evaluations=state.evaluation_records,
+                )
                 logger.info(
-                    "💾 [LIVE_SESSION] Successfully saved session ID %d for user_id=%s (turns: %d, user_turns: %d, duration: %ds). Spawning async AI recap...",
-                    saved_session_id, user["id"], len(state.session_history), state.user_turns, duration_seconds
+                    "💾 [LIVE_SESSION] Saved session ID %d for user_id=%s (turns: %d, user_turns: %d, evaluations: %d, duration: %ds). Spawning async AI recap...",
+                    saved_session_id, user["id"], len(state.session_history), state.user_turns, saved_evaluations, duration_seconds
                 )
                 asyncio.create_task(
                     generate_session_recap_async(
                         session_id=saved_session_id,
                         transcript=state.session_history,
                         whiteboard_cards=state.whiteboard_cards,
+                        evaluations=state.evaluation_records,
+                        learning_objectives=state.learning_objectives,
+                        completed_objective_ids=state.teaching_controller.snapshot()["completed_objective_ids"],
+                        lesson_completed=state.lesson_completed,
                         user_name=user["name"],
-                        unit_focus=unit_focus,
+                        unit_focus=state.unit_focus,
                         api_key=api_key,
                     )
                 )

@@ -49,6 +49,16 @@ class Exercise(BaseModel):
     audio_path: Optional[str] = Field(default=None, description="Enriched by Agent 3")
     svg_markup: Optional[str] = Field(default=None, description="Enriched by Agent 3")
 
+class LearningObjective(BaseModel):
+    objective_id: str = Field(description="Stable identifier unique within this unit, such as U03_O1")
+    title: str = Field(description="Short, learner-facing objective title")
+    description: str = Field(description="What the learner should be able to do")
+    target_vocabulary: List[str] = Field(description="Vocabulary from this unit needed for the objective")
+    target_grammar: List[str] = Field(description="Grammar patterns from this unit needed for the objective")
+    expected_learner_ability: str = Field(description="Observable ability expected from the learner")
+    difficulty: str = Field(description="Difficulty level such as BEGINNER, EARLY_N5, or N5")
+    completion_criteria: List[str] = Field(description="Observable criteria for considering the objective achieved")
+
 class ExtractedCards(BaseModel):
     study_cards: List[StudyCard] = Field(description="Exhaustive study cards extracted from this section")
 
@@ -56,6 +66,9 @@ class ExercisesAndSummary(BaseModel):
     unit_title: str = Field(description="Title of unit, e.g. 'Unit 01: Hiragana Basics & Greetings'")
     focus_summary: str = Field(description="Summary of concepts, phonetics, and grammar covered")
     exercises: List[Exercise] = Field(description="15 progressive interactive exercises spanning all 6 types")
+    learning_objectives: List[LearningObjective] = Field(
+        description="Ordered, observable learner objectives grounded in this unit's notes and extracted content"
+    )
 
 class DailyUnit(BaseModel):
     unit_number: int = Field(description="1-based unit sequence number")
@@ -63,6 +76,10 @@ class DailyUnit(BaseModel):
     focus_summary: str = Field(description="Summary of concepts, phonetics, and grammar covered")
     study_cards: List[StudyCard] = Field(description="Complete study cards extracted from class notes")
     exercises: List[Exercise] = Field(description="15 progressive interactive exercises spanning all 6 types")
+    learning_objectives: List[LearningObjective] = Field(
+        default_factory=list,
+        description="Optional for backwards compatibility with units generated before objective support"
+    )
 
 # --- Deterministic Kana Catalog ---
 KANA_ROWS_CATALOG = {
@@ -480,7 +497,11 @@ class CurriculumAgent:
             "   - SPEAKING_CHECK: Pronunciation test for browser Web Speech API ja-JP (target_phrase = sentence to speak, prompt = what to say).\n"
             "2. If cross-unit revision items are provided, 3-4 exercises MUST test them with `is_revision_item: true`.\n"
             "3. JAPANESE SCRIPT & HIRAGANA REQUIREMENT: Whenever an exercise asks for a Japanese word, phrase, or sentence, ALL options MUST be written in Japanese script (Hiragana, Katakana, or Kanji with Hiragana)—NEVER Romaji-only. CRITICAL: Every exercise prompt, target phrase, and multiple-choice option containing Kanji MUST include its Hiragana reading (either inline like 携帯 (けいたい) or populated in kana_only). Never leave bare Kanji alone.\n"
-            "4. Return strictly valid structured data matching the ExercisesAndSummary schema."
+            "4. LEARNING OBJECTIVES: Generate a concise ordered set of 3-6 objectives from this unit's notes and extracted cards. "
+            "Each objective must have a stable unit-scoped ID, a specific learner-facing title, description, relevant target vocabulary "
+            "and grammar, observable expected ability, difficulty, and observable completion criteria. Do not invent content absent "
+            "from the notes. Do not make pronunciation accuracy a completion criterion unless it can be judged from reliable audio evidence.\n"
+            "5. Return strictly valid structured data matching the ExercisesAndSummary schema."
         )
 
         overview_text = raw_markdown[:2000]
@@ -499,12 +520,32 @@ class CurriculumAgent:
             max_tokens=8192,
         )
 
+        if not ex_res.learning_objectives:
+            raise ValueError(f"Unit {unit_number} curriculum generation returned no learning objectives.")
+        used_objective_ids = set()
+        for index, objective in enumerate(ex_res.learning_objectives, start=1):
+            title = objective.title.strip()
+            if not title:
+                raise ValueError(f"Unit {unit_number} curriculum generation returned an objective without a title.")
+            slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:36]
+            if not slug:
+                slug = hashlib.sha1(title.encode("utf-8")).hexdigest()[:10]
+            base_id = f"U{unit_number:02d}_{slug}"
+            objective_id = base_id
+            suffix = 2
+            while objective_id in used_objective_ids:
+                objective_id = f"{base_id}_{suffix}"
+                suffix += 1
+            objective.objective_id = objective_id
+            used_objective_ids.add(objective_id)
+
         return DailyUnit(
             unit_number=unit_number,
             unit_title=ex_res.unit_title,
             focus_summary=ex_res.focus_summary,
             study_cards=all_cards,
             exercises=ex_res.exercises,
+            learning_objectives=ex_res.learning_objectives,
         )
 
 if __name__ == "__main__":

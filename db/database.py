@@ -1155,6 +1155,7 @@ def save_live_session(
     user_id: int,
     unit_focus: str,
     duration_seconds: int = 0,
+    lesson_completed: bool = False,
     summary_json: Optional[str] = None,
     transcript_json: str = "[]",
     whiteboard_json: str = "[]"
@@ -1164,10 +1165,11 @@ def save_live_session(
         cur = conn.cursor()
         cur.execute("""
             INSERT INTO live_sessions (
-                user_id, unit_focus, duration_seconds, summary_json, transcript_json, whiteboard_json, created_at
-            ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
+                user_id, unit_focus, duration_seconds, lesson_completed,
+                summary_json, transcript_json, whiteboard_json, created_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, NOW())
             RETURNING id;
-        """, (user_id, unit_focus, duration_seconds, summary_json, transcript_json, whiteboard_json))
+        """, (user_id, unit_focus, duration_seconds, lesson_completed, summary_json, transcript_json, whiteboard_json))
         row = cur.fetchone()
         session_id = row["id"] if row else None
     conn.close()
@@ -1182,11 +1184,177 @@ def update_live_session_summary(session_id: int, summary_json: str) -> bool:
     conn.close()
     return updated
 
+def save_live_session_turn_evaluations(
+    session_id: int,
+    user_id: int,
+    unit_number: int,
+    evaluations: List[Dict[str, Any]],
+) -> int:
+    """Persists validated completed-turn evaluations without storing audio."""
+    if not evaluations:
+        return 0
+
+    conn = get_connection()
+    inserted = 0
+    try:
+        with conn:
+            cur = conn.cursor()
+            for record in evaluations:
+                evaluation = record.get("evaluation") or {}
+                cur.execute(
+                    """
+                    INSERT INTO live_session_turn_evaluations (
+                        session_id, user_id, unit_number, objective_id, turn_id,
+                        verdict, mistake_category, learner_expression,
+                        corrected_expression, explanation, retry_outcome,
+                        objective_completed, evaluation_json
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb
+                    )
+                    ON CONFLICT (session_id, turn_id) DO NOTHING
+                    """,
+                    (
+                        session_id,
+                        user_id,
+                        int(record.get("unit_number", unit_number)),
+                        record["objective_id"],
+                        record["turn_id"],
+                        evaluation["verdict"],
+                        evaluation.get("mistake_category"),
+                        record.get("learner_expression", ""),
+                        evaluation.get("corrected_expression") or None,
+                        evaluation.get("explanation") or None,
+                        record["retry_outcome"],
+                        bool(record.get("objective_completed", False)),
+                        json.dumps(record, ensure_ascii=False),
+                    ),
+                )
+                inserted += cur.rowcount
+    finally:
+        conn.close()
+    return inserted
+
+def update_live_vocab_mastery_from_evaluation(
+    user_id: int,
+    unit_number: int,
+    learner_expression: str,
+    verdict: str,
+    mistake_category: Optional[str],
+) -> int:
+    """Apply SM-2 only when a validated turn exactly matches a unit vocabulary/phrase card."""
+    if verdict != "correct" and mistake_category != "vocabulary":
+        return 0
+    expression = (learner_expression or "").strip()
+    if not expression:
+        return 0
+
+    quality = 5 if verdict == "correct" else 1
+    conn = get_connection()
+    updated = 0
+    try:
+        with conn:
+            cur = conn.cursor()
+            cur.execute(
+                """
+                SELECT m.id,
+                       COALESCE(um.ease_factor, 2.5) AS ease_factor,
+                       COALESCE(um.interval_days, 1) AS interval_days,
+                       COALESCE(um.repetitions, 0) AS repetitions,
+                       COALESCE(um.wrong_count, 0) AS wrong_count
+                FROM mastery_items m
+                JOIN units u ON u.id = m.unit_id
+                LEFT JOIN user_mastery um ON um.item_id = m.id AND um.user_id = %s
+                WHERE u.unit_number = %s
+                  AND m.item_type IN ('VOCAB', 'PHRASE')
+                  AND (m.japanese = %s OR m.kana_only = %s)
+                ORDER BY m.id
+                LIMIT 1
+                """,
+                (user_id, int(unit_number), expression, expression),
+            )
+            for row in cur.fetchall():
+                ease_factor, interval_days, repetitions = compute_sm2_update(
+                    quality,
+                    float(row["ease_factor"]),
+                    int(row["interval_days"]),
+                    int(row["repetitions"]),
+                )
+                wrong_count = int(row["wrong_count"]) + (1 if quality < 3 else 0)
+                next_review_date = (date.today() + timedelta(days=interval_days)).isoformat()
+                cur.execute(
+                    """
+                    INSERT INTO user_mastery (
+                        user_id, item_id, ease_factor, interval_days,
+                        repetitions, wrong_count, next_review_date
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (user_id, item_id) DO UPDATE SET
+                        ease_factor = excluded.ease_factor,
+                        interval_days = excluded.interval_days,
+                        repetitions = excluded.repetitions,
+                        wrong_count = excluded.wrong_count,
+                        next_review_date = excluded.next_review_date
+                    """,
+                    (
+                        user_id,
+                        row["id"],
+                        ease_factor,
+                        interval_days,
+                        repetitions,
+                        wrong_count,
+                        next_review_date,
+                    ),
+                )
+                updated += 1
+    finally:
+        conn.close()
+    if updated:
+        CACHE.invalidate(f"bank:{user_id}")
+        CACHE.invalidate_prefix(f"due:{user_id}")
+    return updated
+
+def get_user_completed_objective_ids(user_id: int, unit_number: int) -> List[str]:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT DISTINCT objective_id
+            FROM live_session_turn_evaluations
+            WHERE user_id = %s AND unit_number = %s AND objective_completed = TRUE
+            ORDER BY objective_id
+            """,
+            (user_id, int(unit_number)),
+        )
+        return [row["objective_id"] for row in cur.fetchall()]
+    finally:
+        conn.close()
+
+def get_user_recent_live_evaluations(user_id: int, unit_number: Optional[int] = None, limit: int = 20) -> List[Dict[str, Any]]:
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            """
+            SELECT unit_number, objective_id, verdict, mistake_category,
+                   learner_expression, corrected_expression, explanation,
+                   retry_outcome, objective_completed, created_at
+            FROM live_session_turn_evaluations
+            WHERE user_id = %s AND (%s::INTEGER IS NULL OR unit_number = %s)
+            ORDER BY created_at DESC, id DESC
+            LIMIT %s
+            """,
+            (user_id, unit_number, unit_number, int(limit)),
+        )
+        return [dict(row) for row in cur.fetchall()]
+    finally:
+        conn.close()
+
 def get_user_live_sessions(user_id: int, limit: int = 20) -> List[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("""
-        SELECT id, user_id, unit_focus, duration_seconds, summary_json, transcript_json, whiteboard_json, created_at
+        SELECT id, user_id, unit_focus, duration_seconds, lesson_completed,
+               summary_json, transcript_json, whiteboard_json, created_at
         FROM live_sessions
         WHERE user_id = %s
         ORDER BY created_at DESC, id DESC

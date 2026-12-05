@@ -67,6 +67,10 @@ export default function LiveSenseiView() {
   const [transcripts, setTranscripts] = useState([]); // [{ id, role: 'user'|'sensei', text, time }]
   const [whiteboardCards, setWhiteboardCards] = useState([]); // [{ japanese, romaji, english, tip }]
   const [typedInput, setTypedInput] = useState('');
+  const [teachingProgress, setTeachingProgress] = useState(null);
+  const [currentUnitFocus, setCurrentUnitFocus] = useState('');
+  const [lastEvaluation, setLastEvaluation] = useState(null);
+  const [liveLessonCompleted, setLiveLessonCompleted] = useState(false);
 
   // Past Sessions & Recaps States
   const [pastSessions, setPastSessions] = useState([]);
@@ -405,6 +409,12 @@ export default function LiveSenseiView() {
   // Handle Start Call (Invoked directly by User Gesture to satisfy Chrome Autoplay Policy)
   const handleStartCall = async () => {
     setIsConnecting(true);
+    setTranscripts([]);
+    setWhiteboardCards([]);
+    setTeachingProgress(null);
+    setCurrentUnitFocus('');
+    setLastEvaluation(null);
+    setLiveLessonCompleted(false);
     try {
       const AudioContextClass = window.AudioContext || window.webkitAudioContext;
       if (!outputAudioCtxRef.current || outputAudioCtxRef.current.state === 'closed') {
@@ -488,6 +498,9 @@ export default function LiveSenseiView() {
 
         if (type === 'session_ready') {
           if (msg.model) setActiveModel(msg.model);
+          if (msg.lesson_state) setTeachingProgress(msg.lesson_state);
+          if (msg.unit_focus) setCurrentUnitFocus(msg.unit_focus);
+          if (msg.lesson_completed) setLiveLessonCompleted(true);
         } else if (type === 'model_switched') {
           // Seamless Mid-Call Handoff: Model Fallback
           const newModel = msg.model || 'Fallback Model';
@@ -499,6 +512,7 @@ export default function LiveSenseiView() {
           setTimeout(() => {
             setModelSwitchNotice(null);
           }, 6000);
+          if (msg.lesson_state) setTeachingProgress(msg.lesson_state);
         } else if (type === 'audio') {
           // Incoming 24kHz Sensei speech chunk
           if (msg.data) {
@@ -564,6 +578,43 @@ export default function LiveSenseiView() {
           }
         } else if (type === 'interrupted') {
           stopPlayingAudio();
+        } else if (type === 'turn_completed') {
+          setTranscripts((prev) => {
+            const existingIndex = [...prev].reverse().findIndex((item) =>
+              item.role === 'user' &&
+              !item.turn_id &&
+              (item.text === msg.text || item.text.includes(msg.text) || msg.text.includes(item.text))
+            );
+            if (existingIndex >= 0) {
+              const index = prev.length - 1 - existingIndex;
+              return prev.map((item, itemIndex) =>
+                itemIndex === index ? { ...item, turn_id: msg.turn_id, finished: true } : item
+              );
+            }
+            return [
+              ...prev,
+              {
+                id: msg.turn_id || Date.now() + Math.random(),
+                turn_id: msg.turn_id,
+                role: 'user',
+                text: msg.text || '',
+                finished: true,
+                time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+              },
+            ];
+          });
+        } else if (type === 'lesson_state' || type === 'objective_progress' || type === 'lesson_completed') {
+          if (msg.lesson_state) setTeachingProgress(msg.lesson_state);
+          if (msg.unit_focus) setCurrentUnitFocus(msg.unit_focus);
+          if (msg.lesson_completed || type === 'lesson_completed') setLiveLessonCompleted(true);
+        } else if (type === 'evaluation' || type === 'correction') {
+          setLastEvaluation(msg);
+        } else if (type === 'evaluation_error') {
+          showToast(msg.message || 'Sensei feedback could not be validated.', 'error');
+        } else if (type === 'progress_sync_error') {
+          showToast(msg.message || 'Vocabulary review progress could not be synced.', 'error');
+        } else if (type === 'lesson_completion_rejected') {
+          showToast(msg.message || 'Lesson objectives are not complete yet.', 'info');
         } else if (type === 'error') {
           showToast(msg.message || 'Live Sensei error', 'error');
         }
@@ -843,6 +894,13 @@ export default function LiveSenseiView() {
                         <span className="px-2 py-0.5 rounded-lg bg-[#2B4C7E]/10 text-[#2B4C7E] border border-[#2B4C7E]/20 text-[11px] font-semibold">
                           {session.unit_focus || 'Japanese Practice'}
                         </span>
+                        <span className={`px-2 py-0.5 rounded-lg border text-[10px] font-semibold ${
+                          session.lesson_completed
+                            ? 'bg-[#EDF5EF] text-[#356445] border-[#C5DEC9]'
+                            : 'bg-[#FAF8F5] text-stone-500 border-[#E5E0D8]'
+                        }`}>
+                          {session.lesson_completed ? 'Lesson completed' : 'Session ended'}
+                        </span>
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1014,6 +1072,25 @@ export default function LiveSenseiView() {
                             </ul>
                           </div>
 
+                          <div className="p-4 rounded-2xl bg-[#EDF5EF] border border-[#C5DEC9]">
+                            <h3 className="text-xs font-bold uppercase tracking-wider text-[#356445] mb-2 flex items-center gap-1.5">
+                              <CheckCircle2 size={13} />
+                              Objectives Achieved
+                            </h3>
+                            <p className="mb-2 text-[11px] font-semibold text-[#356445]">
+                              {selectedSession.lesson_completed ? 'Lesson completed' : 'Session ended; lesson objectives remain in progress'}
+                            </p>
+                            {(selectedSession.summary.objectives_achieved || []).length > 0 ? (
+                              <ul className="space-y-1">
+                                {selectedSession.summary.objectives_achieved.map((objective, i) => (
+                                  <li key={i} className="text-xs text-stone-700">{objective}</li>
+                                ))}
+                              </ul>
+                            ) : (
+                              <p className="text-xs text-stone-600">No objectives were marked complete in this session.</p>
+                            )}
+                          </div>
+
                           {/* New Phrases Mastered */}
                           <div className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8]">
                             <h3 className="text-xs font-bold uppercase tracking-wider text-[#4A7C59] mb-2 flex items-center gap-1.5">
@@ -1031,6 +1108,52 @@ export default function LiveSenseiView() {
                               ))}
                             </div>
                           </div>
+
+                          {(selectedSession.summary.grammar_practiced || []).length > 0 && (
+                            <div className="p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8]">
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-[#2B4C7E] mb-2">Grammar Practiced</h3>
+                              <ul className="space-y-1">
+                                {selectedSession.summary.grammar_practiced.map((item, i) => (
+                                  <li key={i} className="text-xs text-stone-700">{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+
+                          {((selectedSession.summary.mistakes_identified || []).length > 0 ||
+                            (selectedSession.summary.concepts_for_revision || []).length > 0) && (
+                            <div className="p-4 rounded-2xl bg-amber-50/70 border border-amber-200">
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-800 mb-2">Corrections & Revision</h3>
+                              {selectedSession.summary.mistakes_identified?.length > 0 && (
+                                <ul className="mb-2 space-y-1">
+                                  {selectedSession.summary.mistakes_identified.map((item, i) => (
+                                    <li key={i} className="text-xs leading-relaxed text-amber-950">{item}</li>
+                                  ))}
+                                </ul>
+                              )}
+                              {selectedSession.summary.mistakes_corrected?.length > 0 && (
+                                <p className="mb-2 text-xs text-[#356445]">
+                                  Corrected on retry: {selectedSession.summary.mistakes_corrected.join('; ')}
+                                </p>
+                              )}
+                              {selectedSession.summary.concepts_for_revision?.length > 0 && (
+                                <p className="text-xs text-amber-900">
+                                  Review next: {selectedSession.summary.concepts_for_revision.join(', ')}
+                                </p>
+                              )}
+                            </div>
+                          )}
+
+                          {(selectedSession.summary.recommended_revision_exercises || []).length > 0 && (
+                            <div className="p-4 rounded-2xl bg-[#2B4C7E]/5 border border-[#2B4C7E]/20">
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-[#2B4C7E] mb-2">Recommended Revision</h3>
+                              <ul className="space-y-1">
+                                {selectedSession.summary.recommended_revision_exercises.map((item, i) => (
+                                  <li key={i} className="text-xs text-[#2B4C7E]">{item}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
 
                           {/* Sensei's Pronunciation & Phonetic Coaching Notes */}
                           {selectedSession.summary.pronunciation_notes && (
@@ -1307,10 +1430,93 @@ export default function LiveSenseiView() {
         )}
       </AnimatePresence>
 
+      {(teachingProgress || activeUnit) && (
+        <section className="mb-4 rounded-2xl border border-[#E5E0D8] bg-white px-4 py-3 shadow-xs" aria-live="polite">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-wider text-stone-400">Current lesson</p>
+              <p className="truncate text-sm font-bold text-stone-800">
+                {currentUnitFocus || activeUnit?.unit_title || activeUnit?.title || 'Japanese conversation'}
+              </p>
+            </div>
+            <span className={`rounded-lg px-2.5 py-1 text-[10px] font-bold ${
+              liveLessonCompleted
+                ? 'bg-[#EDF5EF] text-[#356445]'
+                : 'bg-[#FAF8F5] text-stone-600'
+            }`}>
+              {liveLessonCompleted ? 'Lesson completed' : teachingProgress?.state || 'Starting'}
+            </span>
+          </div>
+          {teachingProgress?.total_count > 0 && (
+            <div className="mt-2">
+              <div className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-semibold text-stone-700">
+                  {teachingProgress.current_objective?.title || 'Lesson review'}
+                </span>
+                <span className="shrink-0 font-mono text-stone-500">
+                  {teachingProgress.completed_count} / {teachingProgress.total_count} objectives
+                </span>
+              </div>
+              <div className="h-1.5 overflow-hidden rounded-full bg-[#F0EDE7]">
+                <div
+                  className="h-full rounded-full bg-[#4A7C59] transition-all"
+                  style={{
+                    width: `${Math.min(100, (teachingProgress.completed_count / teachingProgress.total_count) * 100)}%`,
+                  }}
+                />
+              </div>
+              {teachingProgress.current_objective?.description && (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-stone-500">
+                  {teachingProgress.current_objective.description}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* Main 2-Column Bento Grid */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-4">
         {/* Left Column (7 cols): Voice Orb & Live Dialogue Transcript */}
         <div className="lg:col-span-7 flex flex-col gap-4">
+          {lastEvaluation && lastEvaluation.verdict !== 'correct' && (
+            <section className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 shadow-xs" aria-live="polite">
+              <div className="mb-2 flex items-center gap-2">
+                <AlertCircle size={15} className="shrink-0 text-amber-700" />
+                <h2 className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                  Gentle correction
+                </h2>
+                {lastEvaluation.mistake_category && (
+                  <span className="ml-auto rounded-md border border-amber-200 bg-white/70 px-2 py-0.5 text-[10px] font-semibold capitalize text-amber-800">
+                    {lastEvaluation.mistake_category}
+                  </span>
+                )}
+              </div>
+              {lastEvaluation.learner_expression && (
+                <p className="text-xs leading-relaxed text-amber-950">
+                  <span className="font-semibold">You said: </span>
+                  {lastEvaluation.learner_expression}
+                </p>
+              )}
+              {lastEvaluation.corrected_expression && (
+                <p className="mt-1 text-sm font-bold text-[#233E2B]">
+                  <span className="mr-1 text-[10px] font-semibold uppercase tracking-wide text-[#4A7C59]">Natural phrasing</span>
+                  {lastEvaluation.corrected_expression}
+                </p>
+              )}
+              {lastEvaluation.explanation && (
+                <p className="mt-1.5 text-xs leading-relaxed text-amber-900">
+                  {lastEvaluation.explanation}
+                </p>
+              )}
+              {lastEvaluation.retry_recommended && (
+                <p className="mt-2 text-[11px] font-semibold text-amber-800">
+                  Sensei will give you a chance to try that again.
+                </p>
+              )}
+            </section>
+          )}
+
           {/* Sensei Avatar & Soundwave Orb Canvas */}
           <div className="bg-white rounded-2xl border border-[#E5E0D8] p-5 shadow-xs flex flex-col items-center justify-center relative overflow-hidden min-h-[170px]">
             {/* Ambient Soundwaves */}
