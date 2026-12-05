@@ -24,7 +24,7 @@ export default function MobileNav() {
         }`}
       >
         <Map size={18} />
-        <span>Roadmap</span>
+        <span>Chapters</span>
       </button>
 
       <button
@@ -105,7 +105,7 @@ export default function MobileNav() {
         className="flex flex-col items-center gap-1 text-[11px] font-bold text-stone-600"
       >
         <Layers size={20} />
-        <span className="capitalize">{scriptMode}</span>
+        <span>{({ assist: 'Assist', kana: 'Kana', native: 'Native' })[scriptMode] || 'Assist'}</span>
       </button>
     </nav>
   );

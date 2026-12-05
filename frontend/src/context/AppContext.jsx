@@ -269,7 +269,8 @@ export function AppProvider({ children }) {
 
     (bankItems || []).forEach(item => {
       if ((item.item_type || '').toUpperCase() !== 'KANA') return;
-      const text = (item.japanese || item.kana_only || '').trim();
+      const text = String(item.kana_only || item.kana || item.japanese || '')
+        .match(/[\u3040-\u309F]/g)?.join('') || '';
       const isSingleKana = text.length === 1 && /^[\u3040-\u309F]$/.test(text);
       const isYoonKana = text.length === 2 && /^[\u3040-\u309F]$/.test(text[0]) && SMALL_KANA.has(text[1]);
 

@@ -99,7 +99,7 @@ export default function WeakGymView() {
           onClick={() => setActiveView('roadmap')}
           className="px-6 py-3 rounded-2xl bg-[#2B4C7E] hover:bg-[#1E3A63] text-white font-semibold shadow-md transition-all cursor-pointer"
         >
-          Back to Roadmap
+          Back to Chapter Index
         </button>
       </div>
     );
@@ -109,6 +109,7 @@ export default function WeakGymView() {
   const cleanJapanese = String(currentItem.japanese || currentItem.kana_only || '')
     .replace(/\s*[\(（][\u3040-\u309f\s・]+[\)）]/g, '')
     .trim();
+  const kanjiPrompt = /[\u3400-\u9fff]/.test(cleanJapanese);
 
   const trapText = currentItem.pronunciation_tip || currentItem.trap_note || currentItem.phonetic_trap;
 
@@ -121,7 +122,7 @@ export default function WeakGymView() {
             onClick={() => setActiveView('roadmap')}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E5E0D8] text-stone-700 hover:text-stone-900 hover:bg-[#F5F3EF] text-xs font-semibold shadow-xs transition-colors cursor-pointer"
           >
-            <ArrowLeft size={16} /> Roadmap
+            <ArrowLeft size={16} /> Chapter Index
           </button>
           <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#D94E34]">
             <Dumbbell size={16} /> Weak Words Gym
@@ -175,13 +176,14 @@ export default function WeakGymView() {
                   {currentItem.item_type || 'VOCAB'}
                 </span>
 
-                <div className="w-14 h-14 p-1.5 rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] flex items-center justify-center shadow-xs">
+                <div className="w-14 h-14 p-1 rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] flex items-center justify-center shadow-xs">
                   <SvgIcon
-                    svgMarkup={currentItem.svg_markup}
+                    svgMarkup={isRevealed ? currentItem.svg_markup : null}
                     itemType={currentItem.item_type}
-                    japanese={cleanJapanese}
-                    kanaOnly={currentItem.kana_only}
-                    className="w-11 h-11"
+                    japanese={isRevealed ? cleanJapanese : ''}
+                    kanaOnly={isRevealed ? currentItem.kana_only : ''}
+                    english={isRevealed ? currentItem.english || currentItem.english_meaning : ''}
+                    className="w-12 h-12"
                   />
                 </div>
               </div>
@@ -191,9 +193,15 @@ export default function WeakGymView() {
             {!isRevealed ? (
               /* FRONT: Pure Japanese Prompt (Readings & Romaji completely hidden for true active recall) */
               <div className="my-6 space-y-3">
-                <div className="font-japanese font-black text-4xl sm:text-5xl text-stone-900 tracking-tight leading-snug">
-                  {cleanJapanese}
-                </div>
+                {kanjiPrompt ? (
+                  <div className="font-japanese font-black text-4xl sm:text-5xl text-stone-900 tracking-tight leading-snug">
+                    {cleanJapanese}
+                  </div>
+                ) : (
+                  <div className="py-2 text-sm font-bold uppercase tracking-wider text-stone-500">
+                    Recall the word
+                  </div>
+                )}
                 <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#F5F3EF] border border-[#E5E0D8] text-xs font-semibold text-stone-600 select-none">
                   <HelpCircle size={13} className="text-stone-500" />
                   <span>Reading & Meaning Hidden</span>
@@ -308,7 +316,7 @@ export default function WeakGymView() {
                       <div className="text-xs font-bold text-[#9A2E1A] uppercase tracking-wider mb-0.5">
                         Phonetic Trap Alert
                       </div>
-                      <div className="text-xs text-[#9A2E1A] font-marathi font-medium leading-relaxed">
+                      <div className="text-sm text-[#7F2415] font-marathi font-semibold leading-7 tracking-wide">
                         {trapText}
                       </div>
                     </div>

@@ -78,7 +78,7 @@ export default function TopBar() {
               }`}
             >
               <Map size={14} className={activeView === 'roadmap' ? 'text-[#2B4C7E]' : ''} />
-              <span>Roadmap</span>
+              <span>Chapters</span>
             </button>
 
             <button

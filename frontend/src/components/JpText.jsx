@@ -29,9 +29,13 @@ export default function JpText({
   const { scriptMode = 'assist' } = useApp() || {};
   const [peek, setPeek] = useState(false);
 
-  const rawJp = String(japanese || "").trim();
   const rawRomaji = String(romaji || "").trim();
   const rawKana = String(kana || kanaOnly || hiragana || "").trim();
+  const originalJp = String(japanese || "").trim();
+  const inlineReading = originalJp.match(/[\(（]([\u3040-\u309f\s・]+)[\)）]/);
+  const rawJp = inlineReading && rawKana && inlineReading[1].trim() === rawKana
+    ? originalJp.replace(inlineReading[0], "").trim()
+    : originalJp;
 
   // Guard 1: Verify text contains Japanese characters
   const hasJapanese = JAPANESE_CHAR_REGEX.test(rawJp);

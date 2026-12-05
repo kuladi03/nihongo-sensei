@@ -10,6 +10,7 @@ export default function AudioButton({
   labelClassName = "",
   label = "",
   autoPlay = false,
+  onInteraction,
 }) {
   const [isPlaying, setIsPlaying] = useState(false);
   const [slowRate, setSlowRate] = useState(false);
@@ -37,6 +38,7 @@ export default function AudioButton({
   const playAudio = (e) => {
     e?.stopPropagation();
     if (!audioPath) return;
+    onInteraction?.();
 
     if (!audioRef.current) {
       audioRef.current = new Audio(audioPath);
@@ -55,6 +57,7 @@ export default function AudioButton({
 
   const toggleSlow = (e) => {
     e?.stopPropagation();
+    onInteraction?.();
     const next = !slowRate;
     setSlowRate(next);
     if (audioRef.current) {

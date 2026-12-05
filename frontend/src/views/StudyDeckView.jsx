@@ -19,20 +19,17 @@ export default function StudyDeckView() {
   const { activeUnit, setActiveView, openUnit } = useApp();
   const [currentIndex, setCurrentIndex] = useState(0);
   const [revealedSet, setRevealedSet] = useState(() => new Set());
+  const [engagedSet, setEngagedSet] = useState(() => new Set());
   const [justRevealed, setJustRevealed] = useState(false);
 
   const cards = activeUnit?.study_cards || [];
   const currentCard = cards[currentIndex] || {};
   const totalCards = cards.length;
   const isRevealed = revealedSet.has(currentIndex);
+  const isEngaged = engagedSet.has(currentIndex);
 
   const goNext = () => {
-    if (!isRevealed) {
-      // Prevent effortless skipping: auto-reveal on first attempt
-      revealCurrent();
-      return;
-    }
-    if (currentIndex < totalCards - 1) {
+    if (isEngaged && currentIndex < totalCards - 1) {
       setCurrentIndex(prev => prev + 1);
     }
   };
@@ -45,6 +42,7 @@ export default function StudyDeckView() {
 
   const revealCurrent = () => {
     setRevealedSet(prev => new Set(prev).add(currentIndex));
+    setEngagedSet(prev => new Set(prev).add(currentIndex));
     setJustRevealed(true);
     setTimeout(() => setJustRevealed(false), 500);
   };
@@ -73,7 +71,7 @@ export default function StudyDeckView() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isRevealed, currentIndex, totalCards]);
+  }, [isRevealed, isEngaged, currentIndex, totalCards]);
 
   if (totalCards === 0) {
     return (
@@ -105,7 +103,7 @@ export default function StudyDeckView() {
             onClick={() => setActiveView('roadmap')}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E5E0D8] text-stone-700 hover:text-stone-900 hover:bg-[#F5F3EF] text-xs font-semibold transition-colors shadow-xs"
           >
-            <ArrowLeft size={16} /> Roadmap
+            <ArrowLeft size={16} /> Chapter Index
           </button>
           <div className="text-xs font-bold uppercase tracking-wider text-[#2B4C7E]">
             Unit {activeUnit?.unit_number?.toString().padStart(2, '0')} • Study Deck
@@ -157,13 +155,14 @@ export default function StudyDeckView() {
                   </motion.span>
                 )}
                 {/* Styled Kana Stamp or Sized Hanko SVG */}
-                <div className="w-14 h-14 p-1.5 rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] flex items-center justify-center shadow-xs">
+                <div className="w-16 h-16 p-1 rounded-2xl bg-[#F5F3EF] border border-[#E5E0D8] flex items-center justify-center shadow-xs">
                   <SvgIcon
                     svgMarkup={currentCard.svg_markup}
                     itemType={currentCard.item_type}
                     japanese={cleanJapanese}
                     kanaOnly={currentCard.kana_only}
-                    className="w-11 h-11"
+                    english={currentCard.english || currentCard.english_meaning}
+                    className="w-14 h-14"
                   />
                 </div>
               </div>
@@ -186,6 +185,7 @@ export default function StudyDeckView() {
                 size="lg"
                 showSlowToggle={true}
                 label="Listen"
+                onInteraction={() => setEngagedSet(prev => new Set(prev).add(currentIndex))}
               />
             </div>
 
@@ -242,7 +242,7 @@ export default function StudyDeckView() {
                       <div className="text-xs font-bold text-[#9A2E1A] uppercase tracking-wider mb-1">
                         Phonetic Nuance & Marathi Trap Alert
                       </div>
-                      <div className="text-xs text-[#9A2E1A] font-medium leading-relaxed font-marathi">
+                      <div className="text-sm text-[#7F2415] font-semibold leading-7 tracking-wide font-marathi">
                         {trapText}
                       </div>
                     </div>
@@ -283,15 +283,15 @@ export default function StudyDeckView() {
         <button
           type="button"
           onClick={goNext}
-          disabled={currentIndex === totalCards - 1 && isRevealed}
-          className={`flex items-center gap-1.5 px-4 py-3 rounded-2xl font-bold border shadow-xs transition-all cursor-pointer ${
-            !isRevealed
-              ? 'bg-[#FDF2EF] hover:bg-[#FCE5E0] border-[#F5C6BC] text-[#D94E34] animate-pulse'
-              : 'bg-white hover:bg-[#F5F3EF] border-[#E5E0D8] text-stone-700 disabled:opacity-40'
+          disabled={!isEngaged || currentIndex === totalCards - 1}
+          className={`flex items-center gap-1.5 px-4 py-3 rounded-2xl font-bold border shadow-xs transition-all ${
+            !isEngaged
+              ? 'bg-stone-100 border-[#E5E0D8] text-stone-400 cursor-not-allowed'
+              : 'bg-white hover:bg-[#F5F3EF] border-[#E5E0D8] text-stone-700 disabled:opacity-40 cursor-pointer'
           }`}
-          title={!isRevealed ? "Tap to reveal before advancing" : "Next Card"}
+          title={!isEngaged ? 'Reveal the meaning or interact with pronunciation before advancing' : 'Next Card'}
         >
-          <span>{isRevealed ? 'Next' : 'Reveal'}</span>
+          <span>{isEngaged ? 'Next' : 'Engage first'}</span>
           <ChevronRight size={18} />
         </button>
       </div>

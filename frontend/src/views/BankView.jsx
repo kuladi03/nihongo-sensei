@@ -88,7 +88,7 @@ export default function BankView() {
               onClick={() => setActiveView('roadmap')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E5E0D8] text-stone-700 hover:text-stone-900 text-xs font-semibold shadow-xs transition-colors"
             >
-              <ArrowLeft size={15} /> Back to Roadmap
+              <ArrowLeft size={15} /> Back to Chapter Index
             </button>
             <button
               onClick={() => setActiveView('kana')}
@@ -166,8 +166,8 @@ export default function BankView() {
               onClick={() => setSelectedUnit('ALL')}
               className={`px-3 py-1.5 rounded-xl font-bold transition-all ${
                 selectedUnit === 'ALL'
-                  ? 'bg-[#2B4C7E] text-white shadow-xs'
-                  : 'bg-[#F5F3EF] text-stone-700 hover:bg-[#EAE6DF]'
+                  ? 'bg-[#2B4C7E] text-white shadow-sm ring-2 ring-[#2B4C7E]/15'
+                  : 'bg-white text-stone-700 border border-[#E5E0D8] hover:bg-[#F5F3EF] hover:border-[#B9C9D8]'
               }`}
             >
               All Units
@@ -178,8 +178,8 @@ export default function BankView() {
                 onClick={() => setSelectedUnit(u.toString())}
                 className={`px-3 py-1.5 rounded-xl font-bold transition-all ${
                   selectedUnit === u.toString()
-                    ? 'bg-[#2B4C7E] text-white shadow-xs'
-                    : 'bg-[#F5F3EF] text-stone-700 hover:bg-[#EAE6DF]'
+                    ? 'bg-[#2B4C7E] text-white shadow-sm ring-2 ring-[#2B4C7E]/15'
+                    : 'bg-white text-stone-700 border border-[#E5E0D8] hover:bg-[#F5F3EF] hover:border-[#B9C9D8]'
                 }`}
               >
                 Unit {u.toString().padStart(2, '0')}
@@ -202,8 +202,8 @@ export default function BankView() {
                 onClick={() => setSelectedType(f.id)}
                 className={`px-3 py-1.5 rounded-xl font-bold transition-all ${
                   selectedType === f.id
-                    ? 'bg-[#4A7C59] text-white shadow-xs'
-                    : 'bg-[#F5F3EF] text-stone-700 hover:bg-[#EAE6DF]'
+                    ? 'bg-[#4A7C59] text-white shadow-sm ring-2 ring-[#4A7C59]/15'
+                    : 'bg-white text-stone-700 border border-[#E5E0D8] hover:bg-[#EDF5EF] hover:border-[#C5DEC9]'
                 }`}
               >
                 {f.label}
@@ -269,6 +269,7 @@ export default function BankView() {
                         itemType={item.item_type}
                         japanese={item.japanese}
                         kanaOnly={item.kana_only}
+                        english={item.english || item.english_meaning}
                         className="w-8 h-8 text-base"
                       />
                     </div>
@@ -303,7 +304,7 @@ export default function BankView() {
                       <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#9A2E1A] uppercase tracking-wider mb-1">
                         <AlertTriangle size={13} className="text-[#D94E34]" /> Phonetic Trap
                       </div>
-                      <p className="text-xs text-[#9A2E1A] font-marathi font-medium leading-relaxed">
+                      <p className="text-sm text-[#7F2415] font-marathi font-semibold leading-7 tracking-wide">
                         {item.trap_note || item.phonetic_trap || item.pronunciation_tip}
                       </p>
                     </div>

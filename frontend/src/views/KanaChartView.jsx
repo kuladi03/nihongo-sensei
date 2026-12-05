@@ -175,7 +175,9 @@ export default function KanaChartView() {
 
     (bankItems || []).forEach(item => {
       if ((item.item_type || '').toUpperCase() !== 'KANA') return;
-      const text = (item.kana_only || item.japanese || '').trim();
+      const kanaRange = scriptType === 'hiragana' ? /[\u3040-\u309F]/g : /[\u30A0-\u30FF]/g;
+      const text = String(item.kana_only || item.kana || item.japanese || '')
+        .match(kanaRange)?.join('') || '';
       if (!text || text.length > 2) return;
       if (scriptRegex.test(text)) {
         if (!map[text] || (!map[text].audio_path && item.audio_path)) {
@@ -267,7 +269,7 @@ export default function KanaChartView() {
               onClick={() => setActiveView('roadmap')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E5E0D8] text-stone-700 hover:text-stone-900 text-xs font-semibold shadow-xs transition-colors"
             >
-              <ArrowLeft size={15} /> Back to Roadmap
+              <ArrowLeft size={15} /> Back to Chapter Index
             </button>
             <button
               onClick={() => setActiveView('bank')}
@@ -350,7 +352,7 @@ export default function KanaChartView() {
         <div className="w-full h-3 rounded-full bg-[#F5F3EF] border border-[#E5E0D8] overflow-hidden p-0.5">
           <div
             className="h-full rounded-full bg-gradient-to-r from-[#4A7C59] to-[#2B4C7E] transition-all duration-500 shadow-xs"
-            style={{ width: `${Math.max(progressPercent, 4)}%` }}
+            style={{ width: `${progressPercent}%` }}
           />
         </div>
       </div>
@@ -500,7 +502,8 @@ export default function KanaChartView() {
 
               {/* Character Stamp Hero */}
               <div className="flex items-center gap-4 p-4 rounded-2xl bg-[#FAF8F5] border border-[#E5E0D8] mb-5">
-                <div className="w-18 h-18 rounded-2xl bg-white border-2 border-[#E5E0D8] flex items-center justify-center font-japanese font-black text-4xl text-[#2B4C7E] shadow-sm">
+                <div className="relative w-18 h-18 rounded-2xl bg-white border-2 border-[#E5E0D8] flex items-center justify-center font-japanese font-black text-4xl text-[#2B4C7E] shadow-sm overflow-hidden">
+                  <span className="absolute w-10 h-10 rounded-full border border-dashed border-[#C5DEC9] animate-[spin_18s_linear_infinite]" />
                   {selectedDisplayChar}
                 </div>
                 <div className="space-y-1">
@@ -560,7 +563,7 @@ export default function KanaChartView() {
                   <div className="flex items-center gap-1.5 font-bold text-[#9A2E1A] uppercase tracking-wider mb-1.5">
                     <AlertTriangle size={14} className="text-[#D94E34]" /> Marathi Pronunciation Nuance
                   </div>
-                  <p className="text-xs text-[#9A2E1A] font-sans font-medium leading-relaxed">
+                  <p className="text-sm text-[#7F2415] font-marathi font-semibold leading-7 tracking-wide">
                     {currentSelectedLearned.pronunciation_tip || currentSelectedLearned.trap_note}
                   </p>
                 </div>

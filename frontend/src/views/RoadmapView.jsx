@@ -2,15 +2,12 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import BentoDrawer from '../components/BentoDrawer';
 import {
-  Check,
-  Lock,
   Play,
   BookOpen,
   Trophy,
   Sparkles,
   Dumbbell,
   AlertCircle,
-  ChevronRight,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -33,275 +30,182 @@ export default function RoadmapView() {
     );
   }
 
-  // Ensure full 5-Unit journey is visible (Unit 01 through Unit 05 Boss Checkpoint)
-  const fullJourney = [...roadmap];
-  const knownUnitNumbers = new Set(roadmap.map((u) => u.unit_number));
-
-  if (!knownUnitNumbers.has(3)) {
-    fullJourney.push({
-      id: 'placeholder-3',
-      unit_number: 3,
-      title: 'Class 03: Food, Dining & Directions',
-      notes_summary: 'Ordering at restaurants, demonstratives (これ/それ/あれ), and asking directions.',
-      unit_type: 'DAILY',
-      is_completed: false,
-      is_locked: true,
-      mastery_item_count: 20,
-    });
+  const units = [...roadmap]
+    .filter((unit) => unit.unit_type !== 'BOSS_5')
+    .sort((a, b) => a.unit_number - b.unit_number);
+  const bossUnits = roadmap.filter((unit) => unit.unit_type === 'BOSS_5');
+  const unitBlocks = [];
+  for (let index = 0; index < units.length; index += 5) {
+    unitBlocks.push(units.slice(index, index + 5));
   }
 
-  if (!knownUnitNumbers.has(4)) {
-    fullJourney.push({
-      id: 'placeholder-4',
-      unit_number: 4,
-      title: 'Class 04: Daily Activities & Verb Stems',
-      notes_summary: 'Introduction to verb conjugations, time particles, and daily routine conversations.',
-      unit_type: 'DAILY',
-      is_completed: false,
-      is_locked: true,
-      mastery_item_count: 22,
-    });
-  }
-
-  if (!knownUnitNumbers.has(5)) {
-    fullJourney.push({
-      id: 'placeholder-5',
-      unit_number: 5,
-      title: 'Unit 05: Cumulative Boss Trial (Units 01–05)',
-      notes_summary: 'Cumulative mastery checkpoint testing rapid phonetic distinction, time telling, and politeness hierarchy.',
-      unit_type: 'BOSS_5',
-      is_completed: false,
-      is_locked: true,
-      mastery_item_count: 35,
-    });
-  }
-
-  // Sort by unit number
-  fullJourney.sort((a, b) => a.unit_number - b.unit_number);
-
-  const completedCount = roadmap.filter((u) => u.is_completed).length;
+  const completedCount = roadmap.filter((u) => u.is_completed && u.unit_type !== 'BOSS_5').length;
   const bossTarget = 5;
-  const bossProgress = Math.min(100, Math.round((completedCount / bossTarget) * 100));
-
-  // Node position helper (alternating left / right / center)
-  // Index 0: Left, Index 1: Right, Index 2: Left, Index 3: Right, Index 4 (Boss): Center
-  const getNodePosition = (index, total) => {
-    if (index === total - 1) return 'center'; // Boss is center
-    return index % 2 === 0 ? 'left' : 'right';
-  };
+  const cappedCompletedCount = Math.min(bossTarget, completedCount);
+  const bossProgress = Math.round((cappedCompletedCount / bossTarget) * 100);
 
   return (
     <div className="py-8 px-4 sm:px-6">
-      {/* 2-Column Responsive Layout: Left Winding Roadmap, Right Sticky Sensei Sidebar */}
+      {/* Chapter index and Sensei sidebar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Column: True Winding Visual Roadmap (7-8 cols on lg) */}
+        {/* Chapter / Unit Index */}
         <div className="lg:col-span-7 xl:col-span-8">
           {/* Header */}
           <div className="mb-10 text-center sm:text-left">
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#EDF5EF] border border-[#C5DEC9] text-[#233E2B] text-xs font-bold uppercase tracking-wider mb-2">
-              <Sparkles size={13} /> Custom Class Curriculum
+              <Sparkles size={13} /> Class Notes · Chapter Index
             </div>
             <h1 className="text-3xl font-extrabold text-stone-900 tracking-tight font-japanese">
-              学習の道 <span className="text-stone-500 font-sans text-xl font-normal block sm:inline sm:ml-2">Learning Journey</span>
+              学習の章 <span className="text-stone-500 font-sans text-xl font-normal block sm:inline sm:ml-2">Chapter Index</span>
             </h1>
             <p className="text-stone-600 text-sm mt-1 max-w-xl">
-              Follow the winding path strictly aligned with your real class notes, preserving Marathi phonetic traps and spaced repetition memory.
+              Each numbered unit is one synced Notion class note, with checkpoints after every five units.
             </p>
           </div>
 
-          {/* Winding Path Journey Container */}
-          <div className="relative py-4 max-w-xl mx-auto sm:mx-0">
-            {fullJourney.map((unit, index) => {
-              const isBoss = unit.unit_type === 'BOSS_5';
-              const isCompleted = unit.is_completed;
-              const isLocked = unit.is_locked;
-              const isCurrent = !isLocked && !isCompleted;
-              const position = getNodePosition(index, fullJourney.length);
-
-              // Connector SVG curve from this node to next node
-              const hasNext = index < fullJourney.length - 1;
-              const nextPos = hasNext ? getNodePosition(index + 1, fullJourney.length) : null;
+          <div className="space-y-7">
+            {unitBlocks.map((block, blockIndex) => {
+              const checkpointNumber = (blockIndex + 1) * 5;
+              const checkpoint = bossUnits.find((unit) => Number(unit.unit_number) === checkpointNumber)
+                || bossUnits[blockIndex];
+              const masteredInBlock = block.filter((unit) => unit.is_completed).length;
 
               return (
-                <div key={unit.id} className="relative mb-20 last:mb-6">
-                  {/* S-Curve SVG connecting to next node */}
-                  {hasNext && (
-                    <div className="absolute top-20 left-0 right-0 h-28 pointer-events-none z-0">
-                      <svg
-                        className="w-full h-full"
-                        viewBox="0 0 100 100"
-                        preserveAspectRatio="none"
-                        fill="none"
-                      >
-                        <path
-                          d={
-                            position === 'left' && nextPos === 'right'
-                              ? 'M 25 0 C 25 65, 75 35, 75 100'
-                              : position === 'right' && nextPos === 'left'
-                              ? 'M 75 0 C 75 65, 25 35, 25 100'
-                              : position === 'right' && nextPos === 'center'
-                              ? 'M 75 0 C 75 60, 50 40, 50 100'
-                              : position === 'left' && nextPos === 'center'
-                              ? 'M 25 0 C 25 60, 50 40, 50 100'
-                              : 'M 50 0 L 50 100'
-                          }
-                          stroke={isCompleted ? '#4A7C59' : isCurrent ? '#2B4C7E' : '#CBD5E1'}
-                          strokeWidth="4"
-                          strokeDasharray={isCompleted ? 'none' : '7 7'}
-                          className="transition-colors duration-500"
-                        />
-                      </svg>
+                <React.Fragment key={`block-${blockIndex}`}>
+                  <section aria-label={`Units ${block[0].unit_number} to ${block[block.length - 1].unit_number}`}>
+                    <div className="flex items-center gap-3 mb-3">
+                      <span className="text-xs font-bold uppercase tracking-wider text-stone-500">
+                        Units {block[0].unit_number.toString().padStart(2, '0')}–{block[block.length - 1].unit_number.toString().padStart(2, '0')}
+                      </span>
+                      <div className="h-px flex-1 bg-[#E5E0D8]" />
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {block.map((unit) => {
+                        const isCompleted = Boolean(unit.is_completed);
+                        const isLocked = Boolean(unit.is_locked);
+                        const unitItems = (bankItems || []).filter((item) => Number(item.unit_number) === Number(unit.unit_number));
+                        const kana = [...new Set(unitItems
+                          .filter((item) => (item.item_type || '').toUpperCase() === 'KANA')
+                          .map((item) => item.kana_only || item.kana || item.japanese)
+                          .filter(Boolean))].slice(0, 5);
+                        const topics = [...new Set(unitItems
+                          .filter((item) => (item.item_type || '').toUpperCase() !== 'KANA')
+                          .map((item) => item.english || item.english_meaning)
+                          .filter(Boolean))].slice(0, 3);
+
+                        return (
+                          <article
+                            key={unit.id}
+                            className={`rounded-2xl bg-white border p-4 shadow-sm transition-all ${
+                              isLocked ? 'opacity-60' : 'hover:border-[#2B4C7E] hover:shadow-md'
+                            } ${isCompleted ? 'border-[#C5DEC9]' : 'border-[#E5E0D8]'}`}
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div>
+                                <span className={`text-xs font-bold uppercase tracking-wider ${isCompleted ? 'text-[#4A7C59]' : 'text-[#2B4C7E]'}`}>
+                                  Unit {unit.unit_number.toString().padStart(2, '0')}
+                                </span>
+                                <h3 className="mt-1 text-base font-bold text-stone-900 leading-snug">
+                                  {unit.title.replace(/^(Unit|Class)\s+\d+:\s*/i, '')}
+                                </h3>
+                              </div>
+                              <span className={`shrink-0 px-2 py-1 rounded-lg text-[11px] font-bold border ${
+                                isCompleted
+                                  ? 'bg-[#EDF5EF] text-[#233E2B] border-[#C5DEC9]'
+                                  : isLocked
+                                  ? 'bg-[#F5F3EF] text-stone-500 border-[#E5E0D8]'
+                                  : 'bg-[#F0F4F8] text-[#2B4C7E] border-[#D0DEEC]'
+                              }`}>
+                                {isCompleted ? 'Mastered' : isLocked ? 'Locked' : `${unit.best_accuracy || 0}% best`}
+                              </span>
+                            </div>
+
+                            {(topics.length > 0 || kana.length > 0) && (
+                              <div className="mt-3 space-y-2 text-xs">
+                                {topics.length > 0 && (
+                                  <p className="text-stone-600 leading-relaxed">
+                                    <span className="font-semibold text-stone-800">Topics:</span> {topics.join(' · ')}
+                                  </p>
+                                )}
+                                {kana.length > 0 && (
+                                  <p className="font-japanese text-stone-600">
+                                    <span className="font-sans font-semibold text-stone-800">Kana:</span> {kana.join('　')}
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="mt-4 pt-3 border-t border-[#E5E0D8] flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => openUnit(unit.unit_number, 'study_deck')}
+                                className="px-3 py-1.5 rounded-lg bg-[#F0F4F8] hover:bg-[#DDE8F2] disabled:opacity-50 border border-[#D0DEEC] text-[#2B4C7E] text-xs font-semibold flex items-center gap-1.5"
+                              >
+                                <BookOpen size={13} /> Study Cards
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => setSelectedUnit(unit)}
+                                className="px-3 py-1.5 rounded-lg bg-[#FDF2EF] hover:bg-[#FCE5E0] disabled:opacity-50 border border-[#F5C6BC] text-[#9A2E1A] text-xs font-semibold flex items-center gap-1.5"
+                              >
+                                <AlertCircle size={13} /> Traps
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isLocked}
+                                onClick={() => openUnit(unit.unit_number, 'exercises')}
+                                className="px-3 py-1.5 rounded-lg bg-[#2B4C7E] hover:bg-[#1E3A63] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5"
+                              >
+                                <Play size={12} /> Drills
+                              </button>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </div>
+                  </section>
+
+                  {block.length === 5 && (
+                    <div className="rounded-2xl border border-[#F2DEAF] bg-[#FCF8ED] p-4 sm:p-5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <Trophy size={18} className="text-[#C9972C]" />
+                          <div>
+                            <h3 className="text-sm font-bold text-stone-900">5-Unit Boss Checkpoint</h3>
+                            <p className="text-xs text-stone-600 mt-0.5">
+                              Cumulative recall: phonetic/time rules and cross-unit mastery.
+                            </p>
+                          </div>
+                        </div>
+                        <span className="shrink-0 text-xs font-bold text-[#936D1C]">
+                          {masteredInBlock} / 5 mastered
+                        </span>
+                      </div>
+                      {checkpoint && (
+                        <div className="mt-3 flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={checkpoint.is_locked}
+                            onClick={() => openUnit(checkpoint.unit_number, 'study_deck')}
+                            className="px-3 py-1.5 rounded-lg bg-[#936D1C] hover:bg-[#765716] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Trophy size={13} /> Open Checkpoint
+                          </button>
+                          <button
+                            type="button"
+                            disabled={checkpoint.is_locked}
+                            onClick={() => openUnit(checkpoint.unit_number, 'exercises')}
+                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F9ECC9] disabled:opacity-50 border border-[#F2DEAF] text-[#765716] text-xs font-semibold flex items-center gap-1.5"
+                          >
+                            <Play size={12} /> Boss Drills
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
-
-                  {/* Node Row (Alternates Left / Right / Center) */}
-                  <div
-                    className={`relative z-10 flex flex-col sm:flex-row items-center gap-4 ${
-                      position === 'left'
-                        ? 'sm:justify-start sm:pl-4'
-                        : position === 'right'
-                        ? 'sm:justify-end sm:pr-4 sm:flex-row-reverse'
-                        : 'justify-center text-center'
-                    }`}
-                  >
-                    {/* 1. Large Tactile Milestone Node Button */}
-                    <div className="relative flex-shrink-0">
-                      {/* Pulsing ring for Active Current Unit */}
-                      {isCurrent && (
-                        <div className="absolute -inset-3 rounded-full bg-[#D94E34]/25 animate-pulse pointer-events-none" />
-                      )}
-
-                      {/* Bouncing START Pill Badge */}
-                      {isCurrent && (
-                        <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-[#D94E34] text-white font-black text-[11px] tracking-wider uppercase shadow-md animate-bounce z-20 whitespace-nowrap">
-                          START
-                        </span>
-                      )}
-
-                      {/* BOSS Pill Badge */}
-                      {isBoss && (
-                        <span className="absolute -top-3.5 left-1/2 -translate-x-1/2 px-3 py-0.5 rounded-full bg-stone-900 text-[#C9972C] font-black text-[10px] tracking-wider uppercase shadow-md z-20 whitespace-nowrap">
-                          BOSS TRIAL
-                        </span>
-                      )}
-
-                      <button
-                        type="button"
-                        disabled={isLocked}
-                        onClick={() => !isLocked && setSelectedUnit(unit)}
-                        className={`group relative flex items-center justify-center transition-all duration-300 active:scale-95 shadow-md ${
-                          isBoss
-                            ? 'w-24 h-24 rounded-3xl'
-                            : 'w-20 h-20 rounded-full'
-                        } ${
-                          isCompleted
-                            ? 'bg-[#4A7C59] text-white ring-4 ring-[#4A7C59]/20 hover:scale-105'
-                            : isCurrent
-                            ? 'bg-[#2B4C7E] text-white ring-4 ring-[#D94E34]/30 hover:scale-105 shadow-xl'
-                            : isBoss
-                            ? 'bg-[#C9972C] text-white ring-4 ring-[#C9972C]/20 opacity-80'
-                            : 'bg-stone-200 text-stone-500 border-2 border-stone-300 opacity-70 cursor-not-allowed'
-                        }`}
-                        title={isLocked ? 'Complete earlier units to unlock' : `Unit ${unit.unit_number}: ${unit.title}`}
-                      >
-                        {isCompleted ? (
-                          <Check size={36} className="stroke-[3]" />
-                        ) : isBoss ? (
-                          <Trophy size={42} className="text-white animate-pulse" />
-                        ) : isCurrent ? (
-                          <Play size={32} className="fill-white ml-1 text-white" />
-                        ) : (
-                          <Lock size={26} />
-                        )}
-                      </button>
-                    </div>
-
-                    {/* 2. Milestone Info Card with 3 Clickable Pill Badges */}
-                    <div
-                      onClick={() => !isLocked && setSelectedUnit(unit)}
-                      className={`w-full sm:w-72 bg-white border border-[#E5E0D8] rounded-2xl p-4 shadow-sm transition-all ${
-                        isLocked
-                          ? 'opacity-60 cursor-not-allowed'
-                          : 'cursor-pointer hover:border-[#2B4C7E] hover:shadow-md'
-                      } ${position === 'right' ? 'sm:text-right' : 'sm:text-left'} text-center`}
-                    >
-                      <div
-                        className={`flex items-center gap-2 mb-1 justify-center ${
-                          position === 'right' ? 'sm:justify-end' : 'sm:justify-start'
-                        }`}
-                      >
-                        <span
-                          className={`text-xs font-bold uppercase tracking-wider ${
-                            isCompleted ? 'text-[#4A7C59]' : isCurrent ? 'text-[#2B4C7E]' : 'text-stone-500'
-                          }`}
-                        >
-                          Unit {unit.unit_number.toString().padStart(2, '0')}
-                        </span>
-                        {isCompleted && (
-                          <span className="px-2 py-0.2 rounded-full text-[10px] font-bold bg-[#EDF5EF] text-[#233E2B] border border-[#C5DEC9]">
-                            Mastered ✓
-                          </span>
-                        )}
-                      </div>
-
-                      <h3 className="text-sm sm:text-base font-bold text-stone-900 leading-snug line-clamp-2">
-                        {unit.title.replace(/^Unit \d+:\s*/i, '').replace(/^Class \d+:\s*/i, '')}
-                      </h3>
-
-                      {/* 3 Clickable Action Pill Badges */}
-                      <div
-                        className={`mt-3 pt-3 border-t border-[#E5E0D8] flex items-center gap-1.5 flex-wrap justify-center ${
-                          position === 'right' ? 'sm:justify-end' : 'sm:justify-start'
-                        }`}
-                      >
-                        {/* Pill 1: Study Cards */}
-                        <button
-                          type="button"
-                          disabled={isLocked}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!isLocked) openUnit(unit.unit_number, 'study_deck');
-                          }}
-                          title="Open Study Cards"
-                          className="px-2.5 py-1 rounded-lg bg-[#F5F3EF] hover:bg-[#EAE6DF] disabled:opacity-50 border border-[#E5E0D8] text-stone-800 text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                        >
-                          <BookOpen size={12} className="text-[#2B4C7E]" />
-                          <span>Cards</span>
-                        </button>
-
-                        {/* Pill 2: Traps & Marathi */}
-                        <button
-                          type="button"
-                          disabled={isLocked}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!isLocked) setSelectedUnit(unit);
-                          }}
-                          title="View Phonetic Traps in Bento Drawer"
-                          className="px-2.5 py-1 rounded-lg bg-[#FDF2EF] hover:bg-[#FCE5E0] disabled:opacity-50 border border-[#F5C6BC] text-[#9A2E1A] text-[11px] font-semibold flex items-center gap-1 transition-colors"
-                        >
-                          <AlertCircle size={12} className="text-[#D94E34]" />
-                          <span>Traps</span>
-                        </button>
-
-                        {/* Pill 3: Drills */}
-                        <button
-                          type="button"
-                          disabled={isLocked}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!isLocked) openUnit(unit.unit_number, 'exercises');
-                          }}
-                          title="Jump directly to 15 Exercises"
-                          className="px-2.5 py-1 rounded-lg bg-[#2B4C7E] hover:bg-[#1E3A63] disabled:opacity-50 text-white text-[11px] font-semibold flex items-center gap-1 transition-colors shadow-xs"
-                        >
-                          <Play size={10} className="fill-white" />
-                          <span>Drills</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                </React.Fragment>
               );
             })}
           </div>
@@ -371,7 +275,7 @@ export default function RoadmapView() {
                 <h3 className="text-sm font-bold text-stone-900">Boss Checkpoint</h3>
               </div>
               <span className="text-xs font-extrabold text-[#936D1C]">
-                {completedCount} / {bossTarget} Units
+                {cappedCompletedCount} / {bossTarget} Units
               </span>
             </div>
 
