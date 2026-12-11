@@ -12,6 +12,24 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
+function formatChapterDate(unit) {
+  const dateValue = unit.notion_created_time
+    ? { value: unit.notion_created_time, label: 'Class note' }
+    : unit.notion_last_edited_time
+      ? { value: unit.notion_last_edited_time, label: 'Notion updated' }
+      : unit.created_at
+        ? { value: unit.created_at, label: 'Added' }
+        : null;
+  if (!dateValue) return null;
+  const date = new Date(dateValue.value);
+  if (Number.isNaN(date.getTime())) return null;
+  return `${dateValue.label} · ${new Intl.DateTimeFormat('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(date)}`;
+}
+
 export default function RoadmapView() {
   const { roadmap, openUnit, dueItems, bankItems, vocabCount, learnedKanaCount, setActiveView } = useApp();
   const [selectedUnit, setSelectedUnit] = useState(null);
@@ -83,7 +101,7 @@ export default function RoadmapView() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {block.map((unit) => {
                         const isCompleted = Boolean(unit.is_completed);
-                        const isLocked = Boolean(unit.is_locked);
+                        const chapterDate = formatChapterDate(unit);
                         let savedSession = null;
                         try {
                           savedSession = JSON.parse(localStorage.getItem(`nihongo-study-session:${unit.unit_number}`) || 'null');
@@ -101,9 +119,9 @@ export default function RoadmapView() {
                         return (
                           <article
                             key={unit.id}
-                            className={`rounded-2xl bg-white border p-4 shadow-sm transition-all ${
-                              isLocked ? 'opacity-60' : 'hover:border-[#2B4C7E] hover:shadow-md'
-                            } ${isCompleted ? 'border-[#C5DEC9]' : 'border-[#E5E0D8]'}`}
+                            className={`rounded-2xl bg-white border p-4 shadow-sm transition-all hover:border-[#2B4C7E] hover:shadow-md ${
+                              isCompleted ? 'border-[#C5DEC9]' : 'border-[#E5E0D8]'
+                            }`}
                           >
                             <div className="flex items-start justify-between gap-3">
                               <div>
@@ -117,13 +135,14 @@ export default function RoadmapView() {
                               <span className={`shrink-0 px-2 py-1 rounded-lg text-[11px] font-bold border ${
                                 isCompleted
                                   ? 'bg-[#EDF5EF] text-[#233E2B] border-[#C5DEC9]'
-                                  : isLocked
-                                  ? 'bg-[#F5F3EF] text-stone-500 border-[#E5E0D8]'
                                   : 'bg-[#F0F4F8] text-[#2B4C7E] border-[#D0DEEC]'
                               }`}>
-                                {isCompleted ? 'Mastered' : isLocked ? 'Locked' : `${unit.best_accuracy || 0}% best`}
+                              {isCompleted ? 'Mastered' : 'Open chapter'}
                               </span>
                             </div>
+                            {chapterDate && (
+                              <p className="mt-1.5 text-[11px] font-medium text-stone-500">{chapterDate}</p>
+                            )}
 
                             {(topics.length > 0 || kana.length > 0) && (
                               <div className="mt-3 space-y-2 text-xs">
@@ -143,38 +162,34 @@ export default function RoadmapView() {
                             <div className="mt-4 pt-3 border-t border-[#E5E0D8] flex flex-wrap gap-2">
                               <button
                                 type="button"
-                                disabled={isLocked}
                                 onClick={() => openUnit(unit.unit_number, 'study_deck')}
-                                className="px-3 py-1.5 rounded-lg bg-[#F0F4F8] hover:bg-[#DDE8F2] disabled:opacity-50 border border-[#D0DEEC] text-[#2B4C7E] text-xs font-semibold flex items-center gap-1.5"
+                                className="px-3 py-1.5 rounded-lg bg-[#F0F4F8] hover:bg-[#DDE8F2] border border-[#D0DEEC] text-[#2B4C7E] text-xs font-semibold flex items-center gap-1.5"
                               >
-                                <BookOpen size={13} /> {savedSession ? 'Resume Study' : 'Study Cards'}
+                                <BookOpen size={13} /> {savedSession ? 'Resume Reading' : 'Read Chapter'}
                               </button>
                               {savedSession && (
                                 <button
                                   type="button"
-                                  disabled={isLocked}
                                   onClick={() => {
                                     localStorage.removeItem(`nihongo-study-session:${unit.unit_number}`);
                                     openUnit(unit.unit_number, 'study_deck');
                                   }}
-                                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F5F3EF] disabled:opacity-50 border border-[#E5E0D8] text-stone-600 text-xs font-semibold flex items-center gap-1.5"
+                                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F5F3EF] border border-[#E5E0D8] text-stone-600 text-xs font-semibold flex items-center gap-1.5"
                                 >
                                   <RotateCcw size={13} /> Start Over
                                 </button>
                               )}
                               <button
                                 type="button"
-                                disabled={isLocked}
                                 onClick={() => setSelectedUnit(unit)}
-                                className="px-3 py-1.5 rounded-lg bg-[#FDF2EF] hover:bg-[#FCE5E0] disabled:opacity-50 border border-[#F5C6BC] text-[#9A2E1A] text-xs font-semibold flex items-center gap-1.5"
+                                className="px-3 py-1.5 rounded-lg bg-[#FDF2EF] hover:bg-[#FCE5E0] border border-[#F5C6BC] text-[#9A2E1A] text-xs font-semibold flex items-center gap-1.5"
                               >
                                 <AlertCircle size={13} /> Traps
                               </button>
                               <button
                                 type="button"
-                                disabled={isLocked}
                                 onClick={() => openUnit(unit.unit_number, 'exercises')}
-                                className="px-3 py-1.5 rounded-lg bg-[#2B4C7E] hover:bg-[#1E3A63] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5"
+                                className="px-3 py-1.5 rounded-lg bg-[#2B4C7E] hover:bg-[#1E3A63] text-white text-xs font-semibold flex items-center gap-1.5"
                               >
                                 <Play size={12} /> Drills
                               </button>
@@ -193,7 +208,7 @@ export default function RoadmapView() {
                           <div>
                             <h3 className="text-sm font-bold text-stone-900">5-Unit Boss Checkpoint</h3>
                             <p className="text-xs text-stone-600 mt-0.5">
-                              Cumulative recall: phonetic/time rules and cross-unit mastery.
+                              Optional cumulative review: phonetic/time rules and cross-unit mastery.
                             </p>
                           </div>
                         </div>
@@ -205,17 +220,15 @@ export default function RoadmapView() {
                         <div className="mt-3 flex flex-wrap gap-2">
                           <button
                             type="button"
-                            disabled={checkpoint.is_locked}
                             onClick={() => openUnit(checkpoint.unit_number, 'study_deck')}
-                            className="px-3 py-1.5 rounded-lg bg-[#936D1C] hover:bg-[#765716] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5"
+                            className="px-3 py-1.5 rounded-lg bg-[#936D1C] hover:bg-[#765716] text-white text-xs font-semibold flex items-center gap-1.5"
                           >
                             <Trophy size={13} /> Open Checkpoint
                           </button>
                           <button
                             type="button"
-                            disabled={checkpoint.is_locked}
                             onClick={() => openUnit(checkpoint.unit_number, 'exercises')}
-                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F9ECC9] disabled:opacity-50 border border-[#F2DEAF] text-[#765716] text-xs font-semibold flex items-center gap-1.5"
+                            className="px-3 py-1.5 rounded-lg bg-white hover:bg-[#F9ECC9] border border-[#F2DEAF] text-[#765716] text-xs font-semibold flex items-center gap-1.5"
                           >
                             <Play size={12} /> Boss Drills
                           </button>

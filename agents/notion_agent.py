@@ -101,6 +101,7 @@ class NotionSyncAgent:
         return {
             "page_id": clean_page_id,
             "title": title,
+            "created_time": page.get("created_time"),
             "last_edited_time": page.get("last_edited_time"),
         }
 
@@ -228,6 +229,7 @@ class NotionSyncAgent:
             content_hash=content_hash,
             raw_markdown=notes,
             last_edited=meta.get("last_edited_time"),
+            created_time=meta.get("created_time"),
         )
         return {
             "page_id": meta["page_id"],

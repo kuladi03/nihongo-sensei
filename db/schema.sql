@@ -6,9 +6,13 @@ CREATE TABLE IF NOT EXISTS notion_sync_state (
     title TEXT NOT NULL,
     content_hash TEXT NOT NULL,
     raw_markdown TEXT NOT NULL,
+    created_time TEXT,
     last_edited_time TEXT,
     synced_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+ALTER TABLE notion_sync_state
+    ADD COLUMN IF NOT EXISTS created_time TEXT;
 
 -- Curriculum Units (Daily & 5-Unit Boss Trials)
 CREATE TABLE IF NOT EXISTS units (

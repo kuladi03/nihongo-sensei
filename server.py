@@ -640,6 +640,7 @@ async def syllabus_preview(page_id: Optional[str] = None):
         "page_id": record["page_id"],
         "title": record["title"],
         "content_hash": record["content_hash"],
+        "created_time": record.get("created_time"),
         "last_edited_time": record["last_edited_time"],
         "synced_at": record["synced_at"],
         "markdown": record["raw_markdown"],
@@ -651,7 +652,6 @@ async def get_roadmap(request: Request):
     user = require_user(request)
     units = get_user_roadmap(user["id"])
     roadmap = []
-    unlocked = True
     for u in units:
         is_comp = bool(u.get("is_completed", 0))
         roadmap.append({
@@ -660,11 +660,12 @@ async def get_roadmap(request: Request):
             "unit_type": u.get("unit_type", "DAILY"),
             "title": u["title"],
             "is_completed": is_comp,
-            "is_locked": not unlocked,
+            "is_locked": False,
             "best_accuracy": u.get("best_accuracy", 0),
             "created_at": u.get("created_at"),
+            "notion_created_time": u.get("notion_created_time"),
+            "notion_last_edited_time": u.get("notion_last_edited_time"),
         })
-        unlocked = is_comp
 
     return {
         "total_units": len(roadmap),
@@ -687,6 +688,7 @@ def get_prepared_unit_base(unit_number: int) -> Optional[Dict[str, Any]]:
     unit_data["unit_id"] = unit["id"]
     unit_data["unit_number"] = unit["unit_number"]
     unit_data["unit_type"] = unit.get("unit_type", "DAILY")
+    unit_data["notion_page_id"] = unit.get("notion_page_id")
     unit_data["mastery_item_count"] = len(mastery)
 
     mastery_map = {}
@@ -816,6 +818,12 @@ async def get_unit_details(unit_number: int, request: Request):
     is_comp = await asyncio.to_thread(_get_user_completion, user["id"], unit_number)
     res = dict(base_unit)
     res["is_completed"] = is_comp
+    notion_page_id = base_unit.get("notion_page_id")
+    if notion_page_id:
+        notion_record = await asyncio.to_thread(get_notion_sync, notion_page_id)
+        if notion_record:
+            res["notion_created_time"] = notion_record.get("created_time")
+            res["notion_last_edited_time"] = notion_record.get("last_edited_time")
     return res
 
 # -------------------- Bank & Review --------------------

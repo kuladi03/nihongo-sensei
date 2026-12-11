@@ -3,7 +3,7 @@ import { useApp } from './context/AppContext';
 import TopBar from './components/TopBar';
 import MobileNav from './components/MobileNav';
 import RoadmapView from './views/RoadmapView';
-import StudyDeckView from './views/StudyDeckView';
+import StudyBookView from './views/StudyBookView';
 import ExercisePlayerView from './views/ExercisePlayerView';
 import WeakGymView from './views/WeakGymView';
 import BankView from './views/BankView';
@@ -40,7 +40,7 @@ export default function App() {
       <main className="flex-1 w-full max-w-6xl mx-auto">
         {activeView === 'roadmap' && <RoadmapView />}
         {activeView === 'kana' && <KanaChartView />}
-        {activeView === 'study_deck' && <StudyDeckView />}
+        {activeView === 'study_deck' && <StudyBookView />}
         {activeView === 'exercises' && <ExercisePlayerView />}
         {activeView === 'weak_gym' && <WeakGymView />}
         {activeView === 'bank' && <BankView />}

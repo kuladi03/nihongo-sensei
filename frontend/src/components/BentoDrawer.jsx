@@ -228,8 +228,8 @@ export default function BentoDrawer({ unit, onClose }) {
                   <BookOpen size={18} />
                 </div>
                 <div className="text-left">
-                  <div className="text-sm font-bold text-stone-900">Study Cards (Warm-Up)</div>
-                  <div className="text-[11px] text-stone-500">Review Kana, vocab & Marathi traps</div>
+                  <div className="text-sm font-bold text-stone-900">Read Chapter</div>
+                  <div className="text-[11px] text-stone-500">Illustrated vocabulary, readings & class-note scenes</div>
                 </div>
               </div>
               <ChevronRight size={18} className="text-stone-400 group-hover:translate-x-1 transition-transform" />

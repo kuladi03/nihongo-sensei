@@ -293,20 +293,31 @@ def init_database(db_path: Optional[Any] = None):
         conn.close()
 
 # --- Notion Sync State ---
-def save_notion_sync(page_id: str, title: str, content_hash: str, raw_markdown: str, last_edited: Optional[str] = None):
+def save_notion_sync(
+    page_id: str,
+    title: str,
+    content_hash: str,
+    raw_markdown: str,
+    last_edited: Optional[str] = None,
+    created_time: Optional[str] = None,
+):
     conn = get_connection()
     with conn:
         conn.execute("""
-            INSERT INTO notion_sync_state (page_id, title, content_hash, raw_markdown, last_edited_time, synced_at)
-            VALUES (%s, %s, %s, %s, %s, NOW())
+            INSERT INTO notion_sync_state (
+                page_id, title, content_hash, raw_markdown, created_time, last_edited_time, synced_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, NOW())
             ON CONFLICT(page_id) DO UPDATE SET
                 title = excluded.title,
                 content_hash = excluded.content_hash,
                 raw_markdown = excluded.raw_markdown,
+                created_time = COALESCE(excluded.created_time, notion_sync_state.created_time),
                 last_edited_time = excluded.last_edited_time,
                 synced_at = NOW();
-        """, (page_id, title, content_hash, raw_markdown, last_edited))
+        """, (page_id, title, content_hash, raw_markdown, created_time, last_edited))
     conn.close()
+    CACHE.invalidate_prefix("roadmap:")
+    CACHE.invalidate_prefix("unit:")
 
 def get_notion_sync(page_id: str) -> Optional[Dict[str, Any]]:
     conn = get_connection()
@@ -321,7 +332,12 @@ def get_notion_sync(page_id: str) -> Optional[Dict[str, Any]]:
 def get_all_synced_classes() -> List[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
-    cur.execute("SELECT page_id, title, content_hash, last_edited_time, synced_at, LENGTH(raw_markdown) as markdown_length FROM notion_sync_state ORDER BY title ASC")
+    cur.execute("""
+        SELECT page_id, title, content_hash, created_time, last_edited_time,
+               synced_at, LENGTH(raw_markdown) as markdown_length
+        FROM notion_sync_state
+        ORDER BY title ASC
+    """)
     rows = cur.fetchall()
     conn.close()
     return [dict(r) for r in rows]
@@ -821,11 +837,14 @@ def get_user_roadmap(user_id: int) -> List[Dict[str, Any]]:
     conn = get_connection()
     cur = conn.cursor()
     cur.execute("""
-        SELECT u.id, u.unit_number, u.unit_type, u.title, u.created_at,
+        SELECT u.id, u.unit_number, u.unit_type, u.notion_page_id, u.title, u.created_at,
+               ns.created_time AS notion_created_time,
+               ns.last_edited_time AS notion_last_edited_time,
                COALESCE(p.is_completed, FALSE) as is_completed,
                COALESCE(p.best_accuracy, 0) as best_accuracy
         FROM units u
         LEFT JOIN user_unit_progress p ON u.unit_number = p.unit_number AND p.user_id = %s
+        LEFT JOIN notion_sync_state ns ON ns.page_id = u.notion_page_id
         ORDER BY u.unit_number ASC
     """, (user_id,))
     rows = cur.fetchall()
