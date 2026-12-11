@@ -3,13 +3,14 @@ import { useApp } from './context/AppContext';
 import TopBar from './components/TopBar';
 import MobileNav from './components/MobileNav';
 import RoadmapView from './views/RoadmapView';
-import StudyBookView from './views/StudyBookView';
 import ExercisePlayerView from './views/ExercisePlayerView';
 import WeakGymView from './views/WeakGymView';
 import BankView from './views/BankView';
 import KanaChartView from './views/KanaChartView';
 import LiveSenseiView from './views/LiveSenseiView';
 import AuthView from './views/AuthView';
+
+const StudyBookView = React.lazy(() => import('./views/StudyBookView'));
 
 export default function App() {
   const { user, authLoading, activeView } = useApp();
@@ -40,7 +41,11 @@ export default function App() {
       <main className="flex-1 w-full max-w-6xl mx-auto">
         {activeView === 'roadmap' && <RoadmapView />}
         {activeView === 'kana' && <KanaChartView />}
-        {activeView === 'study_deck' && <StudyBookView />}
+        {activeView === 'study_deck' && (
+          <React.Suspense fallback={<div className="p-8 text-center text-sm text-stone-600">Opening chapter...</div>}>
+            <StudyBookView />
+          </React.Suspense>
+        )}
         {activeView === 'exercises' && <ExercisePlayerView />}
         {activeView === 'weak_gym' && <WeakGymView />}
         {activeView === 'bank' && <BankView />}

@@ -1,19 +1,33 @@
 import React from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
+import SvgIcon from './SvgIcon';
 
 const SCENE_RULES = [
-  ['greeting', /\b(greet|hello|hi|bow|meet|good morning|good evening|thank|sorry)\b|あいさつ|こんにちは|ありがとう/],
-  ['time', /\b(time|clock|hour|minute|today|tomorrow|morning|evening|day|date|number)\b|時|分|日/],
-  ['food', /\b(food|eat|drink|tea|coffee|water|rice|restaurant|lunch|dinner)\b|食|飲|茶/],
-  ['phone', /\b(phone|call|telephone|number|message|write|contact)\b|電話|番号/],
-  ['school', /\b(student|school|study|learn|book|write|read|teacher|class)\b|学生|先生|学校|勉強/],
-  ['travel', /\b(train|station|travel|go|come|walk|bus|road|direction)\b|駅|電車|行|来/],
-  ['home', /\b(home|house|room|family|live|door)\b|家|部屋/],
+  ['greeting', /\b(greet|greeting|hello|bow|meet|good morning|good evening|thank|sorry)\b|あいさつ|こんにちは|こんばんは|おはよう|ありがとう|すみません|はじめまして/],
+  ['phone', /\b(phone|call|telephone|number|message|contact)\b|電話|番号|携帯/],
+  ['time', /\b(time|clock|hour|minute|today|tomorrow|morning|evening|date|number)\b|時|分|今日|明日|午前|午後|何時/],
+  ['food', /\b(food|eat|drink|tea|coffee|water|rice|restaurant|lunch|dinner|meal)\b|食べ|飲み|お茶|ごはん|コーヒー/],
+  ['school', /\b(student|school|study|learn|write|read|teacher|class)\b|学生|先生|学校|勉強/],
+  ['travel', /\b(train|station|travel|bus|road|direction|taxi|airport)\b|駅|電車|バス|空港/],
+  ['home', /\b(home|house|room|family|live|door)\b|家|部屋|家族|住む/],
+  ['shopping', /\b(shop|shopping|store|buy|price|money|cash|yen)\b|買い|店|円|いくら/],
 ];
 
-function getSceneType(text) {
+function getSceneType(card) {
+  const text = [
+    card?.svg_keyword,
+    card?.english,
+    card?.marathi,
+    card?.japanese,
+  ].filter(Boolean).join(' ').toLowerCase();
   const rule = SCENE_RULES.find(([, pattern]) => pattern.test(text));
   return rule?.[0] || 'everyday';
+}
+
+function hasSpecificStoredIllustration(markup) {
+  return typeof markup === 'string'
+    && /<svg[\s>]/i.test(markup)
+    && !/M4 19\.5A2\.5/.test(markup);
 }
 
 function SceneIllustration({ type, reducedMotion }) {
@@ -187,6 +201,24 @@ function SceneIllustration({ type, reducedMotion }) {
     );
   }
 
+  if (type === 'shopping') {
+    return (
+      <>
+        <motion.g animate={floatAnimation}>
+          <path d="M119 102h162l-13 139H132l-13-139Z" fill="#FFFDF8" stroke="#2B4C7E" strokeWidth="6" strokeLinejoin="round" />
+          <path d="M159 109V87c0-23 15-38 41-38s41 15 41 38v22" fill="none" stroke="#4A7C59" strokeWidth="9" strokeLinecap="round" />
+          <path d="M169 159h62" stroke="#D94E34" strokeWidth="8" strokeLinecap="round" />
+          <circle cx="200" cy="197" r="20" fill="#F2DCA9" stroke="#936D1C" strokeWidth="4" />
+          <path d="M200 184v26m-8-19c0-6 16-6 16 0s-16 6-16 12 16 6 16 0" fill="none" stroke="#936D1C" strokeWidth="3" strokeLinecap="round" />
+        </motion.g>
+        <motion.g animate={sparkleAnimation}>
+          <path d="m88 85 5 13 13 5-13 5-5 13-5-13-13-5 13-5 5-13Z" fill="#E5B85C" />
+          <circle cx="306" cy="104" r="8" fill="#D94E34" />
+        </motion.g>
+      </>
+    );
+  }
+
   return (
     <>
       <motion.g animate={floatAnimation}>
@@ -206,17 +238,36 @@ function SceneIllustration({ type, reducedMotion }) {
   );
 }
 
-export default function StudyBookScene({ card, context = '', className = '' }) {
+export default function StudyBookScene({ card, className = '', compact = false }) {
   const reducedMotion = useReducedMotion();
-  const sceneText = [
-    card?.svg_keyword,
-    card?.english,
-    card?.marathi,
-    context,
-    card?.japanese,
-  ].filter(Boolean).join(' ').toLowerCase();
-  const sceneType = getSceneType(sceneText);
+  const sceneType = getSceneType(card);
   const title = card?.english || card?.japanese || 'Japanese lesson scene';
+  const storedIllustration = hasSpecificStoredIllustration(card?.svg_markup);
+
+  if (compact) {
+    return (
+      <div
+        role="img"
+        aria-label={`Illustration for ${title}`}
+        className={`flex shrink-0 items-center justify-center overflow-hidden rounded-xl border border-[#E5E0D8] bg-[#F8F3E8] p-1 ${className}`}
+      >
+        {storedIllustration ? (
+          <SvgIcon
+            svgMarkup={card.svg_markup}
+            itemType={card.item_type}
+            japanese={card.japanese}
+            kanaOnly={card.kana_only}
+            english={card.english}
+            className="h-full w-full"
+          />
+        ) : (
+          <svg viewBox="0 0 400 280" aria-hidden="true" className="h-full w-full" xmlns="http://www.w3.org/2000/svg">
+            <SceneIllustration type={sceneType} reducedMotion={reducedMotion} />
+          </svg>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className={`relative overflow-hidden rounded-[1.75rem] border border-[#E5E0D8] bg-gradient-to-br from-[#F8F3E8] via-[#EFF5F1] to-[#E8F0F6] ${className}`}>
@@ -242,15 +293,31 @@ export default function StudyBookScene({ card, context = '', className = '' }) {
             <circle cx="274" cy="35" r="4" fill="#FFFFFF" />
             <circle cx="350" cy="127" r="3" fill="#FFFFFF" />
           </motion.g>
-          <SceneIllustration type={sceneType} reducedMotion={reducedMotion} />
+          {!storedIllustration && <SceneIllustration type={sceneType} reducedMotion={reducedMotion} />}
         </svg>
+        {storedIllustration && (
+          <div
+            role="img"
+            aria-label={`Illustration for ${title}`}
+            className="absolute inset-0 flex items-center justify-center px-8 pt-2"
+          >
+            <SvgIcon
+              svgMarkup={card.svg_markup}
+              itemType={card.item_type}
+              japanese={card.japanese}
+              kanaOnly={card.kana_only}
+              english={card.english}
+              className="h-40 w-40 sm:h-48 sm:w-48"
+            />
+          </div>
+        )}
       </div>
       <div className="relative flex items-center justify-between gap-3 px-5 pb-4 pt-1">
         <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#45627A]">
-          Picture memory
+          {storedIllustration ? 'From the lesson image library' : 'Picture memory'}
         </span>
         <span className="rounded-full border border-white/80 bg-white/70 px-2.5 py-1 text-[10px] font-semibold text-stone-600">
-          {sceneType === 'everyday' ? 'Everyday scene' : `${sceneType} scene`}
+          {card?.svg_keyword || (sceneType === 'everyday' ? 'Everyday scene' : `${sceneType} scene`)}
         </span>
       </div>
     </div>
