@@ -394,7 +394,7 @@ export default function StudyBookView() {
           />
         </div>
 
-        <article className="overflow-hidden rounded-[2rem] border border-[#E5E0D8] bg-[#FFFDF8] shadow-[0_16px_50px_rgba(74,61,44,0.08)]">
+        <article className="overflow-hidden border-y border-[#D8CBB7] bg-[#FFFDF8]">
           <section
             ref={element => { sectionRefs.current.overview = element; }}
             className="scroll-mt-24 border-b border-[#EAE4DA] bg-white/80 p-5 sm:p-8"
@@ -445,8 +445,8 @@ export default function StudyBookView() {
                           Situation {String(index + 1).padStart(2, '0')}
                         </div>
                         <p className="mt-2 text-base font-semibold leading-7 text-stone-800">{exercise.prompt}</p>
-                        <div className="mt-4 rounded-2xl border-l-4 border-[#2B4C7E] bg-[#F0F4F8] px-4 py-3">
-                          <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#2B4C7E]">Suggested reply</div>
+                        <div className="mt-4 border-l-2 border-[#4A7C59] pl-4">
+                          <div className="text-[10px] font-bold uppercase tracking-[0.14em] text-[#4A7C59]">Suggested reply</div>
                           <JpText
                             japanese={cleanJapanese(japanese)}
                             kana={exercise.target_kana}
@@ -496,7 +496,7 @@ export default function StudyBookView() {
                         <div>
                           <p className="text-sm leading-7 text-stone-700">{pattern.english || pattern.english_meaning || 'Pattern note from class.'}</p>
                           {(example?.target_phrase || pattern.example_sentence || pattern.example) && (
-                            <div className="mt-3 rounded-xl bg-white px-4 py-3">
+                            <div className="mt-3 border-l-2 border-[#D8CBB7] pl-4">
                               <div className="text-[10px] font-bold uppercase tracking-[0.13em] text-[#4A7C59]">Example</div>
                               <p className="mt-1 font-japanese text-lg font-bold text-stone-900">
                                 {cleanJapanese(example?.target_phrase || pattern.example_sentence || pattern.example)}
@@ -602,9 +602,9 @@ export default function StudyBookView() {
                           })}
                         </ol>
                       )}
-                      <details className="mt-3 rounded-xl border border-[#D0DEEC] bg-white px-4 py-3">
-                        <summary className="cursor-pointer text-xs font-bold text-[#2B4C7E]">Check the answer and explanation</summary>
-                        <div className="mt-3 border-t border-[#EAE4DA] pt-3">
+                      <details className="mt-3">
+                        <summary className="w-fit cursor-pointer border-b border-[#8DA4B9] py-1 text-xs font-bold text-[#2B4C7E]">Check the answer and explanation</summary>
+                        <div className="mt-3 border-l-2 border-[#D8CBB7] pl-4">
                           <div className="text-[10px] font-bold uppercase tracking-[0.13em] text-[#4A7C59]">Model answer</div>
                           <p className="mt-1 whitespace-pre-wrap font-japanese text-base font-bold leading-7 text-stone-900">
                             {exercise.correct_answer_upgraded || exercise.correct_answer || exercise.target_phrase || exercise.target_kana || 'No answer was included in these class notes.'}
@@ -709,6 +709,7 @@ export default function StudyBookView() {
         </div>
         <div className="mt-4 text-center text-[11px] text-stone-500">
           Read it like a lesson: understand the situation, notice the pattern, then practise.
+          {' '}Illustrations by <a href="https://openmoji.org/" target="_blank" rel="noreferrer" className="underline underline-offset-2">OpenMoji</a> (CC BY-SA 4.0).
         </div>
       </div>
     </MotionConfig>

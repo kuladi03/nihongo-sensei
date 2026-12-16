@@ -30,6 +30,16 @@ function formatChapterDate(unit) {
   }).format(date)}`;
 }
 
+function getClassTimestamp(unit) {
+  const candidates = [unit.notion_created_time, unit.created_at, unit.notion_last_edited_time];
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    const timestamp = new Date(candidate).getTime();
+    if (Number.isFinite(timestamp)) return timestamp;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
 export default function RoadmapView() {
   const { roadmap, openUnit, dueItems, bankItems, vocabCount, learnedKanaCount, setActiveView } = useApp();
   const [selectedUnit, setSelectedUnit] = useState(null);
@@ -51,7 +61,10 @@ export default function RoadmapView() {
 
   const units = [...roadmap]
     .filter((unit) => unit.unit_type !== 'BOSS_5')
-    .sort((a, b) => a.unit_number - b.unit_number);
+    .sort((a, b) =>
+      getClassTimestamp(a) - getClassTimestamp(b)
+      || a.unit_number - b.unit_number
+    );
   const bossUnits = roadmap.filter((unit) => unit.unit_type === 'BOSS_5');
   const unitBlocks = [];
   for (let index = 0; index < units.length; index += 5) {
@@ -91,17 +104,18 @@ export default function RoadmapView() {
 
               return (
                 <React.Fragment key={`block-${blockIndex}`}>
-                  <section aria-label={`Units ${block[0].unit_number} to ${block[block.length - 1].unit_number}`}>
+                  <section aria-label={`Classes ${blockIndex * 5 + 1} to ${blockIndex * 5 + block.length}, oldest first`}>
                     <div className="flex items-center gap-3 mb-3">
                       <span className="text-xs font-bold uppercase tracking-wider text-stone-500">
-                        Units {block[0].unit_number.toString().padStart(2, '0')}–{block[block.length - 1].unit_number.toString().padStart(2, '0')}
+                        Classes {String(blockIndex * 5 + 1).padStart(2, '0')}–{String(blockIndex * 5 + block.length).padStart(2, '0')} · oldest first
                       </span>
                       <div className="h-px flex-1 bg-[#E5E0D8]" />
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                      {block.map((unit) => {
+                      {block.map((unit, indexInBlock) => {
                         const isCompleted = Boolean(unit.is_completed);
                         const chapterDate = formatChapterDate(unit);
+                        const classNumber = blockIndex * 5 + indexInBlock + 1;
                         let savedSession = null;
                         try {
                           savedSession = JSON.parse(localStorage.getItem(`nihongo-study-session:${unit.unit_number}`) || 'null');
@@ -126,7 +140,7 @@ export default function RoadmapView() {
                             <div className="flex items-start justify-between gap-3">
                               <div>
                                 <span className={`text-xs font-bold uppercase tracking-wider ${isCompleted ? 'text-[#4A7C59]' : 'text-[#2B4C7E]'}`}>
-                                  Unit {unit.unit_number.toString().padStart(2, '0')}
+                                  Class {classNumber.toString().padStart(2, '0')} · Unit {unit.unit_number.toString().padStart(2, '0')}
                                 </span>
                                 <h3 className="mt-1 text-base font-bold text-stone-900 leading-snug">
                                   {unit.title.replace(/^(Unit|Class)\s+\d+:\s*/i, '')}

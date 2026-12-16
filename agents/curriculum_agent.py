@@ -30,10 +30,13 @@ class StudyCard(BaseModel):
     english: str = Field(description="English meaning or translation")
     marathi: str = Field(description="Marathi translation and nuances from the class notes")
     pronunciation_tip: str = Field(description="Exact phonetic trap/cultural explanation from notes (e.g. unaspirated क vs ख, は as wa, bowing angles)")
-    svg_keyword: str = Field(description="English keyword to search Iconify SVG (e.g. 'bowing', 'coffee', 'clock', 'desk', 'tea')")
+    svg_keyword: str = Field(description="Short semantic English image keyword (e.g. 'bowing', 'coffee', 'clock', 'desk', 'tea')")
     item_type: str = Field(description="One of: 'KANA', 'VOCAB', 'GRAMMAR', 'PHRASE'")
     audio_path: Optional[str] = Field(default=None, description="Enriched by Agent 3")
     svg_markup: Optional[str] = Field(default=None, description="Enriched by Agent 3")
+    illustration_url: Optional[str] = Field(default=None, description="Free-license contextual illustration URL, enriched from Wikimedia Commons")
+    illustration_source_url: Optional[str] = Field(default=None, description="Attribution page for the contextual illustration")
+    illustration_attribution: Optional[str] = Field(default=None, description="Required credit and license for the contextual illustration")
 
 class Exercise(BaseModel):
     type: str = Field(

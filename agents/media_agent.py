@@ -1,13 +1,12 @@
-"""
-Agent 3: Media & SVG Enricher
-Handles audio resolution (Kaggle dataset lookup -> Edge-TTS neural speech fallback)
-and SVG vector visual resolution (SQLite cache -> Iconify Open API).
-"""
+"""Resolve lesson audio, generic SVG fallbacks, and attributed contextual images."""
 import os
 import sys
 import hashlib
 import asyncio
+import html
+import re
 import requests
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 
@@ -41,6 +40,7 @@ class MediaEnricherAgent:
     def __init__(self, voice: str = "ja-JP-NanamiNeural", rate: str = "-10%"):
         self.voice = voice
         self.rate = rate
+        self.illustration_cache = {}
 
     def resolve_audio(self, phrase: str) -> str:
         """
@@ -101,17 +101,94 @@ class MediaEnricherAgent:
 
         return matched_svg
 
+    def resolve_illustration(self, keyword: str) -> Dict[str, str]:
+        """Find a contextual, freely licensed image and preserve its required attribution."""
+        query = (keyword or "").strip()
+        if not query:
+            return {}
+
+        cache_key = query.casefold()
+        if cache_key in self.illustration_cache:
+            return dict(self.illustration_cache[cache_key])
+
+        result = {}
+        try:
+            response = requests.get(
+                "https://commons.wikimedia.org/w/api.php",
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrsearch": f"filetype:bitmap {query}",
+                    "gsrnamespace": 6,
+                    "gsrlimit": 5,
+                    "prop": "imageinfo",
+                    "iiprop": "url|extmetadata",
+                    "iiurlwidth": 640,
+                    "format": "json",
+                },
+                headers={"User-Agent": "NihongoSensei/1.0 (contextual curriculum illustrations)"},
+                timeout=(2, 4),
+            )
+            response.raise_for_status()
+            pages = response.json().get("query", {}).get("pages", {}).values()
+            for page in pages:
+                image_info = (page.get("imageinfo") or [{}])[0]
+                metadata = image_info.get("extmetadata") or {}
+                license_name = html.unescape(metadata.get("LicenseShortName", {}).get("value", "")).strip()
+                license_normalized = license_name.casefold()
+                is_permissive_cc = (
+                    license_normalized == "cc by"
+                    or license_normalized.startswith(("cc by ", "cc by-sa "))
+                )
+                if not (
+                    is_permissive_cc
+                    or license_normalized.startswith("cc0")
+                    or "public domain" in license_normalized
+                ):
+                    continue
+
+                artist_markup = metadata.get("Artist", {}).get("value", "")
+                artist = html.unescape(re.sub(r"<[^>]*>", " ", artist_markup))
+                artist = " ".join(artist.split()).strip()
+                title = page.get("title", "").removeprefix("File:").strip()
+                attribution = " · ".join(part for part in (title, artist, license_name) if part)
+                result = {
+                    "illustration_url": image_info.get("thumburl") or image_info.get("url", ""),
+                    "illustration_source_url": image_info.get("descriptionurl", ""),
+                    "illustration_attribution": attribution,
+                }
+                if result["illustration_url"] and result["illustration_source_url"]:
+                    break
+                result = {}
+        except (requests.RequestException, ValueError, TypeError, AttributeError) as error:
+            print(f"⚠️ Wikimedia illustration lookup failed for '{query}': {error}")
+
+        self.illustration_cache[cache_key] = result
+        return dict(result)
+
     def enrich_unit(self, unit_data: Dict[str, Any]) -> Dict[str, Any]:
-        """Enriches all study cards and exercises in a unit with audio and SVGs."""
+        """Enriches unit content with audio, SVG fallbacks, and contextual illustrations."""
         print(f"🎨 Enriching Unit {unit_data.get('unit_number')}: '{unit_data.get('unit_title')}'...")
 
         # Enrich study cards
         cards = unit_data.get("study_cards", [])
+        illustration_keywords = list(dict.fromkeys(
+            (card.get("svg_keyword") or card.get("english") or "").strip()
+            for card in cards
+            if (card.get("svg_keyword") or card.get("english") or "").strip()
+        ))
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            illustrations = dict(zip(
+                illustration_keywords,
+                executor.map(self.resolve_illustration, illustration_keywords),
+            ))
+
         for idx, card in enumerate(cards):
             target = card.get("kana_only") or card.get("japanese", "")
             card["audio_path"] = self.resolve_audio(target)
-            kw = card.get("svg_keyword") or "book"
+            kw = card.get("svg_keyword") or card.get("english") or "book"
             card["svg_markup"] = self.resolve_svg(kw)
+            card.update(illustrations.get(kw, {}))
 
         # Enrich exercises
         exercises = unit_data.get("exercises", [])
