@@ -35,6 +35,7 @@ class StudyCard(BaseModel):
     audio_path: Optional[str] = Field(default=None, description="Enriched by Agent 3")
     svg_markup: Optional[str] = Field(default=None, description="Enriched by Agent 3")
     illustration_url: Optional[str] = Field(default=None, description="Free-license contextual illustration URL, enriched from Wikimedia Commons")
+    illustration_subject: Optional[str] = Field(default=None, description="Exact lesson meaning used to search for the contextual illustration")
     illustration_source_url: Optional[str] = Field(default=None, description="Attribution page for the contextual illustration")
     illustration_attribution: Optional[str] = Field(default=None, description="Required credit and license for the contextual illustration")
 

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from agents.media_agent import MediaEnricherAgent
+from agents.media_agent import MediaEnricherAgent, _is_relevant_commons_result
 
 
 def commons_response(license_name, artist):
@@ -62,6 +62,10 @@ class TestMediaIllustrations(unittest.TestCase):
         agent.resolve_illustration("Coffee")
 
         get.assert_called_once()
+
+    def test_relevance_uses_whole_words_not_substrings(self):
+        self.assertFalse(_is_relevant_commons_result("cat animal", "education catalog"))
+        self.assertTrue(_is_relevant_commons_result("cat animal", "A cat in a garden"))
 
 
 if __name__ == "__main__":

@@ -20,6 +20,29 @@ from db.database import (
 )
 
 STATIC_AUDIO_DIR = Path(__file__).resolve().parent.parent / "static" / "audio"
+IMAGE_QUERY_STOP_WORDS = {
+    "a", "an", "the", "to", "of", "for", "in", "on", "and", "is", "are",
+    "what", "how", "word", "phrase", "sentence", "lesson", "class", "japanese",
+}
+
+
+def _commons_query_terms(query: str) -> set[str]:
+    return {
+        term.casefold()
+        for term in re.findall(r"[^\W_]+", query, flags=re.UNICODE)
+        if len(term) > 2 and term.casefold() not in IMAGE_QUERY_STOP_WORDS
+    }
+
+
+def _is_relevant_commons_result(query: str, searchable_metadata: str) -> bool:
+    query_terms = _commons_query_terms(query)
+    metadata_terms = {
+        term.casefold()
+        for term in re.findall(r"[^\W_]+", searchable_metadata, flags=re.UNICODE)
+    }
+    return bool(query_terms & metadata_terms)
+
+
 STANDARD_SVGS = {
     "book": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#2B4C7E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>',
     "alphabet": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#2B4C7E" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 16 4.5-9 4.5 9"/><path d="M4.5 13h6"/><path d="M18 16V7l-4 4"/></svg>',
@@ -111,6 +134,9 @@ class MediaEnricherAgent:
         if cache_key in self.illustration_cache:
             return dict(self.illustration_cache[cache_key])
 
+        if not _commons_query_terms(query):
+            return {}
+
         result = {}
         try:
             response = requests.get(
@@ -134,6 +160,18 @@ class MediaEnricherAgent:
             for page in pages:
                 image_info = (page.get("imageinfo") or [{}])[0]
                 metadata = image_info.get("extmetadata") or {}
+                searchable_metadata = " ".join(
+                    [
+                        page.get("title", ""),
+                        metadata.get("ImageDescription", {}).get("value", ""),
+                        metadata.get("ObjectName", {}).get("value", ""),
+                        metadata.get("Categories", {}).get("value", ""),
+                    ]
+                )
+                searchable_metadata = html.unescape(re.sub(r"<[^>]*>", " ", searchable_metadata)).casefold()
+                if not _is_relevant_commons_result(query, searchable_metadata):
+                    continue
+
                 license_name = html.unescape(metadata.get("LicenseShortName", {}).get("value", "")).strip()
                 license_normalized = license_name.casefold()
                 is_permissive_cc = (
@@ -154,6 +192,7 @@ class MediaEnricherAgent:
                 attribution = " · ".join(part for part in (title, artist, license_name) if part)
                 result = {
                     "illustration_url": image_info.get("thumburl") or image_info.get("url", ""),
+                    "illustration_subject": query,
                     "illustration_source_url": image_info.get("descriptionurl", ""),
                     "illustration_attribution": attribution,
                 }
@@ -173,9 +212,9 @@ class MediaEnricherAgent:
         # Enrich study cards
         cards = unit_data.get("study_cards", [])
         illustration_keywords = list(dict.fromkeys(
-            (card.get("svg_keyword") or card.get("english") or "").strip()
+            (card.get("english") or "").strip()
             for card in cards
-            if (card.get("svg_keyword") or card.get("english") or "").strip()
+            if (card.get("english") or "").strip()
         ))
         with ThreadPoolExecutor(max_workers=6) as executor:
             illustrations = dict(zip(
@@ -186,9 +225,10 @@ class MediaEnricherAgent:
         for idx, card in enumerate(cards):
             target = card.get("kana_only") or card.get("japanese", "")
             card["audio_path"] = self.resolve_audio(target)
-            kw = card.get("svg_keyword") or card.get("english") or "book"
-            card["svg_markup"] = self.resolve_svg(kw)
-            card.update(illustrations.get(kw, {}))
+            image_subject = (card.get("english") or "").strip()
+            svg_keyword = card.get("svg_keyword") or "book"
+            card["svg_markup"] = self.resolve_svg(svg_keyword)
+            card.update(illustrations.get(image_subject, {}))
 
         # Enrich exercises
         exercises = unit_data.get("exercises", [])
